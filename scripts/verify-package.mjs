@@ -42,6 +42,10 @@ try {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, CYT_HOME: join(temp, 'profile') } };
   const cli = join(app, 'node_modules', '.bin', 'cyt');
   assert.equal(execFileSync(cli, ['/calc', '1', '+', '2'], options).trim(), '3');
+  assert.equal(execFileSync(cli, ['--version'], options).trim(), pkg.version);
+  assert.match(execFileSync(cli, ['--help'], options), /cyt init/);
+  execFileSync(cli, ['init', 'compatible', 'test', 'http://127.0.0.1:11434/v1'], options);
+  assert.match(execFileSync(cli, ['doctor'], options), /127\.0\.0\.1/);
   execFileSync(cli, ['/stats'], options);
   execFileSync(process.execPath, ['--input-type=module', '-e',
     "import { createSession } from 'cyt-harness'; createSession()"], options);

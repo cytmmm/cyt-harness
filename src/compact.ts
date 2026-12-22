@@ -2,10 +2,13 @@ import {
   createSummaryMessage, generateText, groupMessageExchanges, isSummaryMessage,
   mapToolResults, validateModelMessages, type LanguageModel, type ModelMessage,
 } from 'ai';
+import type { Emit } from './events.js';
+import { guarded } from './recovery.js';
 import { contextKind } from './context.js';
 import { assemblePrompt } from './prompt.js';
 
 type Options = {
+  onEvent?: Emit;
   promptFile?: string;
   model: LanguageModel;
   signal?: AbortSignal;
@@ -70,7 +73,7 @@ function summaryInput(messages: ModelMessage[]) {
   }));
 }
 
-export function createCompactor({ model, signal, archive, promptFile, contextBytes = 65536 }: Options) {
+export function createCompactor({ model, signal, onEvent, archive, promptFile, contextBytes = 65536 }: Options) {
   if (!Number.isSafeInteger(contextBytes) || contextBytes < 0) {
     throw new Error('HARNESS_CONTEXT_BYTES 必须为非负安全整数，0 表示关闭');
   }
@@ -134,8 +137,8 @@ export function createCompactor({ model, signal, archive, promptFile, contextByt
       role: 'summary', task: JSON.stringify(summaryInput(older)), promptFile,
     });
     const result = await generateText({
-      model, abortSignal: signal, maxRetries: 0,
-      system, prompt,
+      model: onEvent ? guarded(model, { onEvent, signal }, { compacted: false }) : model,
+      abortSignal: signal, maxRetries: 0, system, prompt,
     });
     if (result.finishReason !== 'stop' || !result.text.trim()) {
       throw new Error('上下文摘要未完成 · ' + result.finishReason);

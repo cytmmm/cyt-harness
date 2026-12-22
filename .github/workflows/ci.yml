@@ -28,6 +28,11 @@ jobs:
           cache: npm
       - run: npm run check:secrets
       - run: npm ci
+      - name: Precompile Swift modules for desktop tests
+        if: runner.os == 'macOS'
+        run: |
+          cache_dir=$(node -p "require('node:path').join(require('node:os').tmpdir(), 'cyt-swift-modules')")
+          swift -module-cache-path "$cache_dir" -e 'import Foundation; import AppKit; import Vision; import ScreenCaptureKit'
       - run: npm test
       - run: npm run verify:package
       - uses: actions/upload-artifact@v4

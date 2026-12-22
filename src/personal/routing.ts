@@ -12,10 +12,11 @@ const configSchema = z.record(z.string().regex(/^[\w-]+$/), z.strictObject({
   input: z.number().nonnegative().optional(), cachedInput: z.number().nonnegative().optional(), output: z.number().nonnegative().optional(),
 }));
 const recordSchema = z.object({
+  runId: z.uuid().optional(), supplement: z.boolean().optional(),
   name: z.string(), category: z.string(), ok: z.boolean(), ms: z.number(),
   tokens: z.number().nullable(), cost: z.number().nullable(),
   requests: z.array(z.object({
-    model: z.string(), systemHash: z.string(), toolsHash: z.string(), compacted: z.boolean(),
+    source: z.string().optional(), model: z.string(), systemHash: z.string(), toolsHash: z.string(), compacted: z.boolean(),
     input: z.int().nonnegative().optional(), output: z.int().nonnegative().optional(),
     cached: z.int().nonnegative().optional(), missed: z.int().nonnegative().optional(),
   })).optional(),
@@ -65,7 +66,21 @@ export class Router {
   rows() {
     const path = join(this.profile.project, 'usage.jsonl');
     if (!existsSync(path)) return [];
-    return readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => recordSchema.parse(JSON.parse(line)));
+    const rows: RecordRow[] = [];
+    const runs = new Map<string, RecordRow>();
+    for (const line of readFileSync(path, 'utf8').split('\n').filter(Boolean)) {
+      const row = recordSchema.parse(JSON.parse(line));
+      const parent = row.runId && runs.get(row.runId);
+      if (row.supplement && parent) {
+        parent.requests?.push(...(row.requests ?? []));
+        parent.tokens = parent.tokens === null || row.tokens === null ? null : parent.tokens + row.tokens;
+        parent.cost = parent.cost === null || row.cost === null ? null : parent.cost + row.cost;
+      } else {
+        rows.push(row);
+        if (row.runId) runs.set(row.runId, row);
+      }
+    }
+    return rows;
   }
 
   choose(prompt: string, previous?: string) {

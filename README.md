@@ -6,11 +6,11 @@
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-npm install -g ./cyt-harness-0.1.0-alpha.1.tgz
+npm install -g ./cyt-harness-0.2.0-beta.1.tgz
 cyt /calc 1 + 2
 ```
 
-结果应为 `3`。在环境变量中配置 `DEEPSEEK_API_KEY` 后运行 `cyt`。回退时下载目标版本的两个文件，核对校验和后用对应文件名重新安装。
+结果应为 `3`。用 `cyt --help` 和 `cyt --version` 核对安装。运行 `cyt init` 选择模型，也可直接执行 `cyt init deepseek` 或 `cyt init compatible 模型名称 http://localhost:11434/v1`。设置写入 `~/.cyt/model.json`，设置 AI_PROVIDER 或 AI_BASE_URL 时优先使用环境配置。密钥从环境变量读取。`cyt doctor` 只做本地检查，进入交互界面后可用 `/doctor`。在环境变量中配置 `DEEPSEEK_API_KEY` 后运行 `cyt`。回退时下载目标版本的两个文件，核对校验和后用对应文件名重新安装。
 
 从源码运行时，将 `DEEPSEEK_API_KEY` 放在本地 `.env` 或环境变量中。启动前执行以下命令。
 
@@ -37,7 +37,7 @@ npm start
 
 模型回答会逐段显示，完成后渲染 Markdown 和代码高亮。工具执行时显示名称和相关路径，完成后留下状态。审批框默认拒绝，`Y` 允许一次，`N` 或 `Esc` 拒绝。定点编辑可查看增删行，长内容用 `PgUp` 和 `PgDn` 翻页。运行中按 `Esc` 或 `Ctrl+C` 可中断模型请求，已执行的工具操作仍然有效。
 
-状态栏显示当前模型、累计用量、缓存命中率和最近一次请求的消息字节数相对压缩触发线的比例。缓存命中率按有缓存统计的请求计算，用累计命中输入 Token 除以这些请求的累计输入 Token。每次回答下方列出本次命中和未命中数量。兼容接口默认请求流式用量，不支持 stream_options 的服务可设 HARNESS_STREAM_USAGE=0。用量不含摘要和后台队友，未提供用量时显示 `—`。不支持流式响应的服务可设置 `HARNESS_STREAM=0`。单次参数和管道模式保留纯文本输出。程序调用可用 `ask(input, { stream: true, onEvent })` 接收流式文本、工具状态、用量和运行通知。
+状态栏显示当前模型、累计用量、缓存命中率和最近一次请求的消息字节数相对压缩触发线的比例。缓存命中率按有缓存统计的请求计算，用累计命中输入 Token 除以这些请求的累计输入 Token。每次回答下方列出本次命中和未命中数量。兼容接口默认请求流式用量，不支持 stream_options 的服务可设 HARNESS_STREAM_USAGE=0。状态栏只累计前台模型的用量，未提供用量时显示 `—`。不支持流式响应的服务可设置 `HARNESS_STREAM=0`。单次参数和管道模式保留纯文本输出。程序调用可用 `ask(input, { stream: true, onEvent })` 接收流式文本、工具状态、用量和运行通知。
 
 ## 个人习惯与项目规则
 
@@ -194,8 +194,16 @@ try {
 
 `npm test` 编译并运行测试，单项超时 60 秒。模型协议使用本地响应样本，命令、临时 Git 仓库、SQLite 和 stdio MCP 服务实际运行。
 
+## 恢复与项目数据
+
+主会话默认在本地按提问保存进度，含对话、工具结果和待办。普通与私密进度分开，设置 `HARNESS_AUTOSAVE=0` 关闭。用 `/checkpoint show auto` 查看最近进度，交互模式输入 `/resume auto` 恢复对话，或直接运行 `cyt resume "继续完成待办"`。旧版已存在名为 auto 的手动检查点时，使用启动提示给出的 run- 编号恢复自动进度。自动进度列出 writeFile 和 editFile 的变更，外部命令产生的文件需另行核对。中断时未取得完整回执的操作会标注待核对，恢复对话本身不会重新执行。需要文件回退时先创建手动检查点。
+
+`/data` 显示当前项目的存储位置和用量。`/data retain 30` 在后续启动时清理超过 30 天的自动进度和长输出，0 表示长期保留。清除长输出后，历史中的相应编号无法取回。用 `/data clear auto` 预览范围，在末尾加 `--confirm` 永久删除。还支持 manual、memory 和 results。私密模式只管理该模式下的检查点。
+
+`/stats` 汇总主请求、摘要、子任务和后台队友已返回的用量。常驻队友计入创建它的提问，后台回执到账后更新。预算按 Agent 单独控制。真实模型验收在构建后手动运行 `node --env-file-if-exists=.env scripts/evaluate.mjs`，会消耗所配置模型的额度。四个临时项目分别检查修复、重构、添加测试和跨进程续跑的文件结果。
+
 ## 版本管理与内测发布
 
 在功能分支上提交改动，使用 `feat:`、`fix:`、`test:` 等前缀。向 main 提交 PR 后，GitHub Actions 在 Ubuntu 和 macOS 的 Node.js 22、24 上执行密钥检查、构建、单元测试和独立安装验证。
 
-本地用 `npm run check:secrets` 检查常见密钥格式，用 `npm run verify:package` 生成并验证 `release/` 下的内测包和校验和。发布前更新 CHANGELOG.md，合并到 main 后在干净的 main 上执行 `npm version prerelease --preid=alpha` 和 `git push origin main --follow-tags`。标签必须与包版本一致。标签工作流重新执行四组检查，通过后将已验证的 Ubuntu Node.js 24 安装包和校验和附到 GitHub Release。带预发布后缀的版本标记为 Pre-release。
+本地用 `npm run check:secrets` 检查常见密钥格式，用 `npm run verify:package` 生成并验证 `release/` 下的内测包和校验和。发布前更新 CHANGELOG.md，合并到 main 后在干净的 main 上执行 `npm version prerelease --preid=beta` 和 `git push origin main --follow-tags`。标签必须与包版本一致。标签工作流重新执行四组检查，通过后将已验证的 Ubuntu Node.js 24 安装包和校验和附到 GitHub Release。带预发布后缀的版本标记为 Pre-release。

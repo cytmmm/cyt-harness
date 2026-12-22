@@ -30,6 +30,7 @@ export type AskOptions = RunLimits & Pick<ToolContext, 'permission' | 'approve' 
   autoMemory?: boolean;
   onUsage?: (model: string, input?: number, output?: number) => void;
   onEvent?: Emit;
+  meter?: (source: string) => Emit;
   stream?: boolean;
   fallbackModel?: LanguageModel;
   promptFile?: string;
@@ -46,7 +47,7 @@ export type AskOptions = RunLimits & Pick<ToolContext, 'permission' | 'approve' 
   signal?: AbortSignal;
 };
 
-function createDelegate(options: AskOptions, direct = false) {
+function createDelegate(options: AskOptions, direct = false, actor = 'lead') {
   return (task: string) => {
     const allowedTools = getAllBaseTools().map(tool => tool.name).filter(name =>
       name !== 'subAgent' && !name.startsWith('memory') &&
@@ -54,7 +55,8 @@ function createDelegate(options: AskOptions, direct = false) {
     // 逐项传递运行配置，父会话、历史消息和工具结果回调都留在主 Agent。
     return runAgent(task, {
       onUsage: direct ? options.onUsage : undefined, profile: options.profile, permission: options.permission, approve: options.approve, resultBytes: options.resultBytes,
-      model: options.model, stream: options.stream, onEvent: direct ? options.onEvent : undefined,
+      model: options.model, stream: options.stream, meter: options.meter,
+      onEvent: direct ? options.onEvent : options.meter?.(actor === 'lead' ? 'subAgent' : 'team:' + actor + '/subAgent'),
       fallbackModel: options.fallbackModel,
       promptFile: options.promptFile,
       contextBytes: options.contextBytes, contextTokens: options.contextTokens,
@@ -111,7 +113,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       return runtime.team.spawn(name, task, async (message, memberSession, abort, claimed) => {
         if (claimed) memberSession.taskId = claimed.id;
         return runAgent(message, {
-          ...options, model, session: memberSession, checkpoints: undefined, onUsage: undefined, onTool: undefined, onEvent: undefined, autoMemory: false,
+          ...options, model, session: memberSession, checkpoints: undefined, onUsage: undefined, onTool: undefined, onEvent: options.meter?.('team:' + name), autoMemory: false,
           signal: signal ? AbortSignal.any([signal, abort]) : abort,
         }, 'parent', name);
       }, allowed('taskClaim') && allowed('taskComplete') ? async memberSession => {
@@ -127,6 +129,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
   let context = base;
   const budget = contextBudget(options.contextTokens, options.contextBytes);
   const compact = createCompactor({
+    onEvent: options.meter?.(actor === 'lead' ? 'summary' : 'team:' + actor + '/summary'),
     promptFile, model: options.summaryModel ?? model, signal, contextBytes: options.contextBytes,
     archive: options.archiveMemory !== false && allowed('memoryWrite') && !candidate
       ? async (title, content) => { await dispatchTool('memoryWrite', { title, content }, context); } : undefined,
@@ -152,7 +155,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       ...base, workspace,
       candidate: !!candidate,
       compact: compact ? () => { manual = true; } : undefined,
-      delegate: canDelegate ? createDelegate({ ...options, workspace, model }) : undefined,
+      delegate: canDelegate ? createDelegate({ ...options, workspace, model }, false, actor) : undefined,
     };
     const tools = createTools(context);
     const activeTools = Object.keys(tools).filter(allowed);
@@ -189,14 +192,19 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
     if (watermarks?.pressure && !prepared && allowed('resultRead') && context.resultBytes !== 0) {
       context.resultBytes = Math.min(context.resultBytes ?? 16384, 8192);
     }
+    const checkpoint = options.checkpoints;
+    if (round === 1) checkpoint?.persist(session, messages);
     const recovered = await recoverStep(messages, request => generateText({
       ...request, system, tools, activeTools,
       maxRetries: 0, abortSignal: signal, stopWhen: isStepCount(1),
       onToolExecutionStart({ toolCall }) {
+        checkpoint?.starting(toolCall.toolCallId, toolCall.toolName, toolCall.input);
+        checkpoint?.persist(session, messages);
         options.onEvent?.({ type: 'toolStart', id: toolCall.toolCallId,
           name: toolCall.toolName, input: toolCall.input });
       },
       onToolExecutionEnd({ toolCall, toolOutput }) {
+        checkpoint?.persist(session, messages);
         options.onEvent?.({ type: 'toolEnd', id: toolCall.toolCallId, success: toolOutput.type === 'tool-result' });
       },
     }), !!prepared, watermarks?.high);
@@ -220,6 +228,8 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
     if (step.toolCalls.length) {
       messages = [...recovered.messages, ...step.response.messages];
       if (options.checkpoints || options.onLimit) session.messages = messages.slice();
+      checkpoint?.completed();
+      checkpoint?.persist(session, messages);
       signal?.throwIfAborted();
       await limits.afterTools(round, step.toolResults);
       continue;
@@ -239,6 +249,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
     session.messages = mapToolResults([...recovered.messages, { role: 'assistant', content: step.text }],
       ({ toolName }) => toolName === 'loadSkill' ? { type: 'text', value: '[技能正文按需重新加载]' } : undefined);
     session.turns++;
+    checkpoint?.persist(session, session.messages, true);
     if (!candidate && session.turns % 10 === 0 && options.autoMemory !== false && allowed('memorySearch') && allowed('memoryRead') && allowed('memoryWrite')) {
       await consolidatePreferences(context);
     }

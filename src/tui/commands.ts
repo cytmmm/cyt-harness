@@ -4,6 +4,7 @@ const catalog: [string, string, string?][] = [
   ['model', '切换模型和调度模式'], ['tasks', '任务进度与队友'], ['rules', '偏好与项目规则'],
   ['skills', '可用技能'], ['memory', '查看记忆索引'], ['checkpoint', '保存检查点', '名称'],
   ['resume', '恢复对话', '检查点名称'], ['todo', '查看当前待办'], ['agent', '委派独立任务', '任务说明'],
+  ['doctor', '检查模型与工作区配置'], ['version', '查看版本'], ['data', '项目数据与保留期限'],
   ['workflow', '查看可复用流程'], ['stats', '模型用量与成本'], ['profile', '个人和项目档案'],
   ['ls', '浏览工作区目录'], ['read', '读取文件', '文件路径'], ['skill', '查看技能正文', '技能名称'],
   ['write', '新建文件', '文件名 内容'], ['append', '追加文件', '文件名 内容'],
@@ -56,6 +57,9 @@ export function subcommands(line: string, models: Record<string, string>): Optio
     '/rules': [['list','列出所有规则'], ['add project','添加项目候选','规则内容'], ['add personal','添加个人候选','偏好'],
       ['show','查看规则来源','编号'], ['disable','停用规则','编号'], ['enable','启用规则','编号'], ['edit','编辑规则','编号 内容']],
     '/workflow': [['save','保存为新技能','名称 project 描述'], ['ignore','忽略候选流程']],
+    '/data': [['retain', '设置保留期限', '天数'], ['clear auto', '预览自动进度清理'],
+      ['clear manual', '预览手动检查点清理'], ['clear results', '预览长输出清理'], ['clear memory', '预览记忆清理']],
+    '/resume': [['auto', '恢复最近一次自动进度'], ['latest', '恢复默认手动检查点']],
     '/checkpoint': [['show','查看检查点','名称'], ['restore','恢复对话与文件','名称']],
   };
   const cmd = line.split(' ')[0]!;

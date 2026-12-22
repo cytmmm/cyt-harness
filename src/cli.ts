@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import { storage } from './personal/storage.js';
+import { init, localHelp, loadSettings, doctor } from './setup.js';
+import { randomUUID } from 'node:crypto';
+import type { Emit } from './events.js';
 import type { RecordRow } from './personal/routing.js';
 import { estimateCost } from './usage.js';
 import { runSettings } from './runLimits.js';
@@ -18,13 +22,16 @@ let lastAutoRoute: string | undefined;
 let regular: Checkpoints;
 let local: Checkpoints;
 
-let executionMode = commandMode.optional().parse(process.env.HARNESS_COMMAND_MODE);
+let executionMode: 'auto' | 'strict' | 'trusted' | undefined;
 const allowedTools = process.env.HARNESS_ALLOWED_TOOLS?.split(',').map(name => name.trim()).filter(Boolean);
 const askTools = new Set((process.env.HARNESS_ASK_TOOLS ?? 'editFile,taskWorktree,mcpConnect')
   .split(',').map(name => name.trim()).filter(Boolean));
 
 async function respond(input: string, runtime: Runtime, controls: Pick<AskOptions, 'approve' | 'onEvent' | 'stream' | 'signal'> = {}, argv?: string[]) {
   let line = input.trim();
+  const help = localHelp(line);
+  if (help) return help;
+  if (line === '/doctor') return doctor(profile, router);
   const options: AskOptions = {
     runtime, profile, ...controls,
     permission({ name, input }) {
@@ -82,10 +89,14 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
     if (action) executionMode = commandMode.parse(action);
     return describeCommands({ ...context, commandMode: executionMode });
   }
+  if (command === '/data') {
+    if (action === 'expire') throw new Error('请使用 /data retain 设置过期时间');
+    if (action === 'clear' && id === 'manual' && checkpoints.tracking) throw new Error('当前正在记录手动检查点，结束会话后再清理');
+    return storage(profile, privateMode ? 'private' : 'session', line);
+  }
   if (command === '/checkpoint') {
     if (action === 'show') {
-      const data = checkpoints.load(id ?? 'latest');
-      return [id ?? 'latest', data.created, data.turns + ' 轮', ...data.files.map(item => item.path)].join('\n');
+      return checkpoints.describe(id ?? 'latest');
     }
     if (action === 'restore') {
       lastAutoRoute = undefined;
@@ -116,11 +127,45 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
   const price = (model: string) => route.config.model === model ? route.config :
     Object.values(router.models).find(config => config.model === model);
   const started = Date.now();
-  let total = 0;
-  let cost = 0;
-  let measured = false;
-  let priced = true;
+  const runId = randomUUID();
+  let recorded = false;
   let ok = false;
+  function totals(entries: typeof requests) {
+    let tokens = 0;
+    let cost: number | null = 0;
+    if (!entries.length) return { tokens: null, cost: null };
+    for (const { input, output, cached, model } of entries) {
+      if (input === undefined || output === undefined) return { tokens: null, cost: null };
+      tokens += input + output;
+      const amount = estimateCost(price(model), input, output, cached);
+      if (amount === undefined) cost = null;
+      else if (cost !== null) cost += amount;
+    }
+    return { tokens, cost };
+  }
+  function record(entries: typeof requests, supplement = false) {
+    router.record({ name: route.name, runId, supplement, category: route.kind, ok,
+      ms: Date.now() - started, requests: entries, ...totals(entries) });
+  }
+  function meter(source: string): Emit {
+    let current: (typeof requests)[number] | undefined;
+    return event => {
+      if (event.type === 'cacheTrace') {
+        const { model, systemHash, toolsHash, compacted } = event;
+        current = { source, model, systemHash, toolsHash, compacted };
+        if (!source.startsWith('team:')) requests.push(current);
+      }
+      if (event.type !== 'usage' || !current) return;
+      const { input, output, cached, missed } = event;
+      Object.assign(current, { input, output, cached, missed });
+      if (source.startsWith('team:')) {
+        if (recorded) record([current], true);
+        else requests.push(current);
+      }
+      current = undefined;
+    };
+  }
+  const primary = meter(directAgent ? 'subAgent' : 'main');
   const call: AskOptions = {
     ...options, ...runSettings(process.env),
     onLimit: controls.approve ? ({ reason, round, extra }) => controls.approve!({
@@ -129,21 +174,10 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
     pricePerMillion: price,
     model: route.model, fallbackModel: route.fallbackModel, allowedTools,
     session: route.offline ? privateSession : session, checkpoints: route.offline ? local : regular,
+    meter,
     onEvent(event) {
+      primary(event);
       controls.onEvent?.(event);
-      if (event.type === 'cacheTrace') {
-        const { model, systemHash, toolsHash, compacted } = event;
-        requests.push({ model, systemHash, toolsHash, compacted });
-      }
-      if (event.type !== 'usage') return;
-      const { model, input, output, cached, missed } = event;
-      Object.assign(requests.at(-1)!, { input, output, cached, missed });
-      if (input === undefined || output === undefined) { priced = false; return; }
-      measured = true;
-      total += input + output;
-      const amount = estimateCost(price(model), input, output, cached);
-      if (amount === undefined) priced = false;
-      else cost += amount;
     },
   };
   if (route.offline) {
@@ -159,15 +193,17 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
     }
   }
   try {
+    if (!directAgent && process.env.HARNESS_AUTOSAVE !== '0') call.checkpoints?.begin(input);
     const answer = directAgent ? await runSubAgent(line.slice('/agent'.length).trim(), call) : await ask(line, call);
     ok = true;
     if (!directAgent && router.mode === 'auto') lastAutoRoute = route.name;
-    if (measured && priced) context.notify('本次主模型估算费用 ¥' + cost.toFixed(6));
+    const { tokens, cost } = totals(requests);
+    context.notify(['本次已返回用量', tokens === null ? '用量不全' : tokens + ' tokens',
+      cost === null ? '未计价' : '估算 ¥' + cost.toFixed(6)].join(' · '));
     return answer;
   } finally {
-    router.record({ name: route.name, category: route.kind, ok, ms: Date.now() - started,
-      requests, tokens: measured && requests.every(r => r.input !== undefined && r.output !== undefined) ? total : null,
-      cost: measured && priced ? cost : null });
+    record(requests);
+    recorded = true;
   }
 }
 
@@ -186,6 +222,13 @@ function describe(error: unknown) {
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  const help = localHelp(args[0] ?? '');
+  if (help) return console.log(help);
+  if (args[0] === 'init') return console.log(await init(args.slice(1)));
+  if (args[0]?.startsWith('--')) throw new Error('未知选项，请运行 cyt --help');
+  loadSettings();
+  executionMode = commandMode.optional().parse(process.env.HARNESS_COMMAND_MODE);
   const runtime = new Runtime({
     workspace: process.env.HARNESS_WORKSPACE,
     servers: process.env.HARNESS_MCP_SERVERS && JSON.parse(process.env.HARNESS_MCP_SERVERS),
@@ -195,6 +238,16 @@ async function main() {
   regular = new Checkpoints(profile, 'session');
   local = new Checkpoints(profile, 'private');
   try {
+    const zone = router.mode === 'private' || router.custom === 'private' ? 'private' : 'session';
+    if (args[0] !== 'doctor' && args[0] !== '/doctor' && args[0] !== '/data') storage(profile, zone, '/data expire');
+    if (args[0] === 'resume') {
+      if (args.length < 2) throw new Error('用法 cyt resume 继续指令');
+      const latest = (zone === 'private' ? local : regular).latest();
+      if (!latest) throw new Error('本项目暂无自动进度');
+      await respond('/resume ' + latest, runtime);
+      return console.log(await respond(args.slice(1).join(' '), runtime));
+    }
+    if (args[0] === 'doctor') return console.log(doctor(profile, router));
     if (process.argv[2] === '/exec' && process.argv.length > 3) {
       return console.log(await respond('/exec', runtime, {}, process.argv.slice(3)));
     }
@@ -206,7 +259,10 @@ async function main() {
       return console.log(await respond(input, runtime));
     }
     const { interactive } = await import('./tui/app.js');
+    const recent = router.mode === 'private' || router.custom === 'private' ? local : regular;
+    const latest = process.env.HARNESS_AUTOSAVE === '0' ? undefined : recent.latest();
     await interactive({
+      startup: latest ? '上次进度 · /resume ' + latest + ' 恢复对话\n' + recent.describe(latest) : undefined,
       runtime, session, allowedTools, describe,
       models: Object.fromEntries(Object.entries(router.models).map(([alias, value]) => [alias, value.model])),
       workflows: () => router.mode === 'private' || router.custom === 'private' || askTools.has('loadSkill') ||
