@@ -1,0 +1,39 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm run check:secrets
+      - run: npm ci
+      - run: npm test
+      - run: npm run verify:package
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag' && matrix.os == 'ubuntu-latest' && matrix.node == 24
+        with:
+          name: verified-package
+          path: release/
+          if-no-files-found: error
+          overwrite: true

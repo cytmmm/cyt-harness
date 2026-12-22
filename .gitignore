@@ -1,0 +1,11 @@
+node_modules/
+.npm-cache/
+.env
+.env.*
+!.env.example
+dist/
+.DS_Store
+.harness-memory/
+.harness-state/
+/release/
+/*.tgz

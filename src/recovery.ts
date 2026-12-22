@@ -1,0 +1,134 @@
+import { contextMessage } from './context.js';
+import { readUsage } from './usage.js';
+import { signature, type createRunLimits } from './runLimits.js';
+import { collectStream } from './stream.js';
+import type { Emit } from './events.js';
+import { setTimeout as wait } from 'node:timers/promises';
+import { APICallError, gateway, wrapLanguageModel, type LanguageModel, type ModelMessage } from 'ai';
+
+export type RecoveryOptions = {
+  model: LanguageModel;
+  limits?: ReturnType<typeof createRunLimits>;
+  fallbackModel?: LanguageModel;
+  onEvent?: Emit;
+  stream?: boolean;
+  contextTokens?: number;
+  signal?: AbortSignal;
+  continuation: () => string;
+  compact?: (input: { messages: ModelMessage[]; reactive: boolean }) =>
+    Promise<{ messages: ModelMessage[] } | undefined>;
+};
+
+class Truncated extends Error {
+  constructor(readonly text: string, readonly hasToolCall: boolean, readonly input?: number) {
+    super('模型输出达到 token 上限');
+  }
+}
+
+// 在 SDK 解析和执行工具之前拦截被截断的响应。
+function guarded(model: LanguageModel, options: RecoveryOptions, state: { compacted: boolean }) {
+  return wrapLanguageModel({
+    model: typeof model === 'string' ? gateway(model) : model,
+    middleware: {
+      specificationVersion: 'v4',
+      async wrapGenerate({ doGenerate, doStream, params, model: active }) {
+        const id = active.modelId;
+        options.onEvent?.({
+          type: 'cacheTrace', model: id, compacted: state.compacted,
+          systemHash: signature(params.prompt.filter(message => message.role === 'system')),
+          toolsHash: signature(params.tools ?? []),
+        });
+        state.compacted = false;
+        const result = options.stream
+          ? await collectStream(await doStream(), options.onEvent ?? (() => {}), options.signal)
+          : await doGenerate();
+        const usage = readUsage(result.usage);
+        options.onEvent?.({ type: 'usage', model: id, ...usage });
+        options.limits?.record(id, usage.input, usage.output, usage.cached);
+        if (result.finishReason.unified === 'length' || result.finishReason.raw === 'max_tokens') {
+          const text = result.content.map(part => part.type === 'text' ? part.text : '').join('');
+          throw new Truncated(text, result.content.some(part => part.type === 'tool-call'), usage.input);
+        }
+        return result;
+      },
+    },
+  });
+}
+
+type Request = { model: LanguageModel; messages: ModelMessage[]; maxOutputTokens: number };
+
+export function createRecovery(options: RecoveryOptions) {
+  const { signal, compact } = options;
+  const state = { compacted: false };
+  let model = guarded(options.model, options, state);
+  let switched = false;
+  let compacted = false;
+  let maxOutputTokens = 8192;
+
+  return async function recoverStep<T>(initial: ModelMessage[], invoke: (request: Request) => Promise<T>, changed = false, high?: number) {
+    state.compacted = changed;
+    if (options.contextTokens) maxOutputTokens = 8192;
+    let messages = initial;
+    let retries = 0;
+    let overloaded = 0;
+    let continuations = 0;
+    let prefix = '';
+    while (true) {
+      signal?.throwIfAborted();
+      try {
+        options.limits?.beforeRequest(model.modelId);
+        options.onEvent?.({ type: 'request', model: model.modelId, prefix,
+          contextBytes: Buffer.byteLength(JSON.stringify(messages)), contextBudget: high });
+        const result = await invoke({ model, messages, maxOutputTokens });
+        return { result, messages, prefix };
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error instanceof Truncated) {
+          const maxRetryTokens = options.contextTokens
+            ? Math.min(65536, options.contextTokens - (error.input ?? options.contextTokens))
+            : 65536;
+          if (maxOutputTokens === 8192 && maxOutputTokens < maxRetryTokens) {
+            maxOutputTokens = maxRetryTokens;
+            continue;
+          }
+          if (error.hasToolCall || !error.text.trim() || continuations >= 3) {
+            throw new Error('输出截断且无法安全续写，已续写 ' + continuations + ' 次', { cause: error });
+          }
+          if (options.contextTokens) maxOutputTokens = 8192;
+          prefix += error.text;
+          messages = [...messages, { role: 'assistant', content: error.text },
+            contextMessage('continuation', options.continuation())];
+          continuations++;
+          continue;
+        }
+
+        if (!APICallError.isInstance(error)) throw error;
+        const status = error.statusCode;
+        const tooLong = status === 413 || (status === 400 &&
+          /context_length_exceeded|prompt_too_long|maximum context length|prompt is too long/i
+            .test(error.message + ' ' + (error.responseBody ?? '')));
+        if (tooLong) {
+          if (compacted || !compact) throw error;
+          compacted = true;
+          const reduced = await compact({ messages, reactive: true });
+          if (!reduced || Buffer.byteLength(JSON.stringify(reduced.messages)) >= Buffer.byteLength(JSON.stringify(messages))) {
+            throw new Error('上下文超限，缺少可压缩记录，已停止重试', { cause: error });
+          }
+          messages = reduced.messages;
+          state.compacted = true;
+          continue;
+        }
+
+        if ((status !== 429 && status !== 529) || retries >= 10) throw error;
+        overloaded = status === 529 ? overloaded + 1 : 0;
+        if (overloaded === 3 && !switched && options.fallbackModel) {
+          model = guarded(options.fallbackModel, options, state);
+          switched = true;
+        }
+        const delay = Math.min(500 * 2 ** retries, 32000) + Math.floor(Math.random() * 500);
+        retries++;
+        await wait(delay, undefined, { signal });
+      }
+    }
+  };
+}

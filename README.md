@@ -1,0 +1,201 @@
+# CYT Harness
+
+支持 DeepSeek 和兼容 Chat Completions 的模型。交互模式保留当前会话的消息和待办，文件记忆、任务板和持久定时计划可跨会话使用。
+
+使用 Node.js 22.13 或更高版本。内测用户从同一 GitHub Release 下载安装包和 `SHA256SUMS`，进入下载目录执行以下命令。
+
+```sh
+shasum -a 256 -c SHA256SUMS
+npm install -g ./cyt-harness-0.1.0-alpha.1.tgz
+cyt /calc 1 + 2
+```
+
+结果应为 `3`。在环境变量中配置 `DEEPSEEK_API_KEY` 后运行 `cyt`。回退时下载目标版本的两个文件，核对校验和后用对应文件名重新安装。
+
+从源码运行时，将 `DEEPSEEK_API_KEY` 放在本地 `.env` 或环境变量中。启动前执行以下命令。
+
+```sh
+npm ci
+npm run build
+npm start
+```
+
+默认使用 DeepSeek 官方接口和 `deepseek-flash`，可用 `AI_MODEL` 指定模型。接入兼容服务时，设置 `AI_PROVIDER=compatible`、`AI_BASE_URL`、`AI_MODEL` 和服务需要的 `AI_API_KEY`。`AI_FALLBACK_MODEL` 用于同一服务过载时切换模型。
+
+单次提问用 `npm start -- "请计算 84 除以 4"`，也可以通过标准输入传入文本。回答写入标准输出，错误写入标准错误。每次提问默认 100 轮。在 `.env` 设置 `HARNESS_MAX_STEPS=100`，重启后生效。代码调用可传 `maxSteps`。一次模型回复可包含多次工具调用。交互模式到限后按 Y 保留消息和工具结果，再运行最多同样的轮数，按 N 停止。非交互模式到限时报错。
+
+`HARNESS_MAX_STALE_STEPS=5` 表示首次结果后连续 4 轮只看到过去出现过的工具、参数及结果组合时暂停，可选择继续。设为 0 关闭。可选 `HARNESS_MAX_TOKENS` 和 `HARNESS_MAX_COST_CNY` 控制单次 Agent 运行的累计输入输出 Token 和估算人民币费用。费用依赖 `CYT_MODELS` 的每百万 Token 输入输出单价。各 Agent 独立计量，计入截断重试，续跑不重置，不含上下文摘要。用量在响应后获得，因此最后一次请求可能超出预算，达到预算后不再发起下一轮。输出截断时先提高 token 上限，再尝试续写。请求超限会尝试紧急压缩。429 和 529 触发退避重试，连续三次 529 时可切换备用模型。
+
+## 交互终端
+
+在终端运行 `npm start`。输入 `/` 按命令名或中文用途检索，如 `/计算`。用 `↑ ↓` 选择、`Tab` 补全，`Esc` 收起。`/model `、`/todo ` 等命令后输入空格可以浏览子命令。选择带参数的命令后补全参数，再按 Enter 执行。
+
+- 输入 `@` 选择工作区文件或进入子目录。选择只插入路径，目录列表与后续读取分别经过权限检查。`/read @` 可选择文件并在本地查看。
+- `Ctrl+R` 搜索会话历史，Enter 回填，Esc 返回原草稿。`Ctrl+J` 换行，`Ctrl+U` 清空，`Ctrl+A / E` 到行首或末尾。
+- `Ctrl+T` 或 `/tasks` 展开任务进度与队友，可用 PgUp、PgDn 翻页。生成期间可以先写下一条消息，完成后按 Enter 发送。
+- `/help` 查看操作，`/exit` 或 `Ctrl+D` 退出。`CYT_REDUCED_MOTION=1` 关闭波形动画。
+
+模型回答会逐段显示，完成后渲染 Markdown 和代码高亮。工具执行时显示名称和相关路径，完成后留下状态。审批框默认拒绝，`Y` 允许一次，`N` 或 `Esc` 拒绝。定点编辑可查看增删行，长内容用 `PgUp` 和 `PgDn` 翻页。运行中按 `Esc` 或 `Ctrl+C` 可中断模型请求，已执行的工具操作仍然有效。
+
+状态栏显示当前模型、累计用量、缓存命中率和最近一次请求的消息字节数相对压缩触发线的比例。缓存命中率按有缓存统计的请求计算，用累计命中输入 Token 除以这些请求的累计输入 Token。每次回答下方列出本次命中和未命中数量。兼容接口默认请求流式用量，不支持 stream_options 的服务可设 HARNESS_STREAM_USAGE=0。用量不含摘要和后台队友，未提供用量时显示 `—`。不支持流式响应的服务可设置 `HARNESS_STREAM=0`。单次参数和管道模式保留纯文本输出。程序调用可用 `ask(input, { stream: true, onEvent })` 接收流式文本、工具状态、用量和运行通知。
+
+## 个人习惯与项目规则
+
+输入“以后都用中文回答”或“这个项目禁止修改 db 目录”后，终端会显示候选规则。用左右方向键选择仅本次、保存到项目、保存到个人或忽略，再按 Enter。候选只保存在当前进程中。确认后，规则会在后续请求中生效。已有对话仍可能包含原始要求。
+
+| 命令 | 行为 |
+| --- | --- |
+| `/rules`、`/rules show 编号` | 查看状态、原始来源、作用域和重复次数 |
+| `/rules add project 每次修改代码后运行测试` | 提出一条候选规则 |
+| `/rules save project`、`/rules save personal` | 确认规则，作用于项目或所有项目 |
+| `/rules once`、`/rules ignore` | 丢弃候选，不写入档案 |
+| `/rules create personal 默认用中文回答` | 直接创建已确认规则，可用于单次命令 |
+| `/rules edit 编号 新内容`、`/rules disable 编号`、`/rules enable 编号`、`/rules delete 编号` | 修改、停用、启用或删除 |
+| `/stats` | 查看重复纠正率、各类请求完成次数、平均耗时、用量、缓存命中率和费用 |
+| `/profile`、`/profile export`、`/profile import JSON` | 查看目录、导出个人档案、合并个人规则和技能。导入规则默认停用 |
+
+`CYT_HOME` 默认指向 `~/.cyt`，个人档案为 `profile.json`。项目档案和统计按工作区真实路径的哈希分别放在 `projects/` 下，避免对新克隆的项目自动信任其中的指令。项目文件记忆继续保存在 `.harness-memory/`。档案、使用记录和检查点保存在本地明文文件中。导入导出仅包含个人规则与技能，跨设备迁移需要手动传输。
+
+偏好和失败经验作为提示使用。明确的“禁止修改 db 目录”约束 `writeFile` 和 `editFile`，不约束外部脚本或 MCP 服务。确认“每次修改代码后运行测试”后，每次文件工具写入成功都会触发 `executeCommand`。须在 `HARNESS_COMMANDS` 中授权唯一的测试命令，如 `[["node","--test"]]`。测试失败时报告错误，写入仍然保留。重复纠正率统计同一作用域中去除空格和常用标点后重复的已记录要求，不能衡量语义相近的纠正或任务质量。
+
+## 可复用流程
+
+主 Agent 成功结束且有至少两次符合条件的工具调用时，会提议保存流程。`/workflow` 可查看工具顺序和说明。`/workflow save release project 检查版本发布条件` 保存后可用 `/release 本次目标` 调用，`/workflow ignore` 放弃候选。保存时可将 `project` 改为 `personal`。流程只保留通用步骤，参数由模型根据本次目标决定，所有工具继续经过权限检查。工作区已有同名技能优先。
+
+## 模型选择
+
+`/model` 查看已配置别名，`/model auto` 按关键词选择模型。分类、摘要和翻译倾向 `economy`，设计、推理和审查倾向 `quality`。“继续”“按这个”等无新分类的追问会沿用上一次成功的 quality 或 economy 路由。缺少对应配置时使用默认模型，同类连续两次失败后尝试其他已配置模型。可用 `/model economy`、`/model quality` 或 `/model custom 别名` 固定选择。`CYT_MODE` 和 `CYT_MODEL` 指定启动模式和自定义别名。
+
+`CYT_MODELS` 接受 JSON。例如下面配置本机服务和一个兼容地址。`keyEnv` 指向密钥环境变量。`input` 和 `output` 是每百万输入和输出 token 的人民币单价，需根据服务商价格填写。可选 `cachedInput` 指定每百万缓存命中输入 Token 的人民币单价。缺少缓存单价或命中数据时按普通输入单价估算。预算和统计都计入主请求的截断重试，缺少输入或输出价格时显示未计价。项目的 `usage.jsonl` 按请求保存模型、系统指令与工具定义的哈希、压缩标记和用量。`/stats` 按模型别名和任务类别汇总，缺失缓存统计显示 —，真实零命中显示 0.0%。
+
+```json
+{
+  "private": {"model":"local-model","baseURL":"http://127.0.0.1:11434/v1"},
+  "quality": {"model":"review-model","baseURL":"https://example.org/v1","keyEnv":"REVIEW_API_KEY"}
+}
+```
+
+`/model private` 和含“敏感”“仅本地”“隐私”“私密”的请求使用独立会话，只允许回环地址，禁止重定向和远程备用模型，关闭自动记忆、团队、MCP 和命令工具。没有本地配置会报错。关键词识别无法判定所有敏感内容。普通模式下切换服务会向所选服务发送同一会话的历史。隐私模式仅限制本次请求，之前启动的后台工作仍会继续。
+
+## 检查点
+
+`/checkpoint before` 保存会话、待办和任务编号，随后在当前进程中跟踪主工作区的文件写入和编辑。`/checkpoint show before` 查看关联文件。`/resume before` 仅恢复会话，`/checkpoint restore before` 需要确认后才恢复文件，检查点之后新建的文件会被删除。发现外部改动时停止。文件逐项恢复，不提供跨文件事务，外部命令、子任务、工作树及远程操作不在恢复范围内。`Esc` 可中断当前请求，随后输入新的指令接管任务。
+
+## 本地命令
+
+| 命令 | 用途 |
+| --- | --- |
+| `/calc 12 * 3`、`/time Asia/Shanghai` | 计算和查询时间 |
+| `/ls`、`/read notes.txt` | 浏览工作区和读取文件 |
+| `/write notes.txt 正文`、`/append notes.txt 补充`、`/overwrite notes.txt 新正文` | 新建、追加和显式覆盖，含空格的文件名加双引号 |
+| `/exec python3 "my script.py"` | 在工作区执行命令，支持带空格的参数 |
+| `/search TypeScript 官方文档` | 用 Bing 搜索网页，返回标题、来源和摘要 |
+| `/fetch https://example.com` | 提取静态网页标题和正文，不执行页面脚本 |
+| `/http HEAD https://example.com` | 请求 HTTP API，默认 GET，支持 HEAD、POST、PUT、PATCH、DELETE，网址后可附 JSON 请求体 |
+| `/grep buildTool` | 逐行搜索工作区，返回文件路径、行号和原文 |
+| `/permissions`、`/permissions auto`、`/permissions strict`、`/permissions trusted` | 查看或切换本次会话的命令权限 |
+| `/todo`、`/todo add 内容`、`/todo start 1`、`/todo done 1`、`/todo clear` | 查看和编辑会话清单 |
+| `/skills`、`/skill 技能名` | 查看目录和指定正文 |
+| `/memory save 标题 原文`、`/memory search 关键词`、`/memory read 编号` | 保存、搜索和读取记忆 |
+| `/agent 任务说明` | 调用模型执行一次独立委派，只返回结论 |
+| `/exit` | 退出交互模式并关闭运行时 |
+
+## 权限与工具
+
+`HARNESS_WORKSPACE` 指定已有工作区。文件工具拒绝绝对路径、上级目录、隐藏项和链接。`editFile` 要求原文唯一匹配，`glob` 支持相对模式。
+
+### 操作 Mac 应用
+
+在装有 Swift 的 macOS 上，运行 `npm start` 后输入 `/desktop status`。如果缺少 Swift，可安装 Xcode Command Line Tools。查看窗口和操作控件需要在「系统设置 → 隐私与安全性 → 辅助功能」中允许启动 CYT 的终端，重新启动后复查 `accessibility`。
+
+可直接说「打开计算器，查看按钮，计算 12 加 3」。模型会调用 `desktopControl`。也可以在交互终端逐步操作。
+
+| 命令 | 作用 |
+|---|---|
+| `/desktop watch "文件传输助手"` | 在交互终端监听一个微信会话的新增可见文字 |
+| `/desktop unwatch` | 停止监听，`/desktop status` 查看当前状态 |
+| `/desktop draft "文件传输助手" "你好 CYT"` | 在微信已打开的会话中填写单行草稿并验证，保留在输入框中 |
+| `/desktop list` | 列出运行应用和 Bundle ID |
+| `/desktop open com.apple.calculator` | 打开或激活计算器 |
+| `/desktop inspect com.apple.calculator` | 查看应用第一个窗口的控件和支持的动作 |
+| `/desktop click com.apple.calculator <target>` | 将占位符换为上一步返回的按钮标识 |
+| `/desktop setText com.apple.TextEdit <target> "你好 CYT"` | 替换支持写入的文本框的全部内容 |
+
+监听需要 macOS 14 及屏幕录制权限。首次授权后，微信窗口可以被终端覆盖。保持目标聊天打开且未最小化，每次识别完等待约 3 秒。首次只记录当前画面，后续新增文字显示在本地终端，不会加入模型上下文或触发自动回复。切换会话或无法识别标题时暂停，恢复后重新记录基线。退出 CYT、切换到私密模式或重置桌面授权会停止监听。OCR 无法可靠区分收发方向，滚动、图片、识别偏差或消息过快可能造成误报或漏报。
+
+提交草稿后 CYT 会尝试将微信置前，按标题匹配并抬起目标窗口，核对焦点后再操作。微信草稿需要 macOS 14 或更新版本，以及启动 CYT 的终端拥有辅助功能和屏幕录制权限。运行 `/desktop status` 可检查 accessibility 和 screenCapture。打开微信主窗口的目标聊天，保持输入框为空。输入草稿命令后按 Y 确认这一次截图和输入，原有应用授权不包含截图。截图和 OCR 结果只在本机内存中处理。会话名和草稿本身属于命令或模型参数，会进入会话记录。
+
+终端会显示草稿填写进度。审批通过后默认最多等待 30 秒。可用 `HARNESS_DRAFT_TIMEOUT_MS` 调整，设为 0 关闭超时。超时或按 Esc 后会终止本次助手进程，不会自动重试。已经写入的字符可能保留在输入框中。
+
+工具根据会话栏与输入区的分隔线定位，识别会话标题后优先使用可写控件，必要时模拟点击和输入。标题识别失败、分隔线缺失或识别到已有文字时会停止。OCR 可能漏掉图片、短文字或特殊字体。写入后核验失败时请检查当前草稿，避免重复输入。此命令不触发发送。
+
+首次操作应用时，按 Y 允许一次，按 A 始终允许，按 N 或 Esc 拒绝。始终允许在本项目中跨会话生效，按请求中的应用名或 Bundle ID 精确匹配，涵盖打开、查看、点击和替换文字。列出运行应用需要单独授权。用 `/permissions desktop` 查看授权，`/permissions reset-desktop` 清除当前项目的桌面授权。显式将 desktopControl 加入 HARNESS_ASK_TOOLS 时仍逐次询问。私密模式禁用桌面工具。模型调用时，应用列表、窗口标题和控件标签可能发送至当前模型。输入的命令会进入会话记录，请勿填写密码。工具跳过系统标记的安全输入框，支持的控件取决于应用提供的辅助功能信息。界面变化后请重新查看。点击仅代表系统接受了操作，实际结果以更新后的界面为准。
+
+### 联网与文件搜索
+
+普通会话中，模型可按需使用 `webSearch`、`webFetch`、`httpRequest`，默认在请求前显示审批。直接输入查询命令可执行读取。通过 `HARNESS_ASK_TOOLS` 自定义强制询问列表时，请包含希望逐次确认的工具。POST、PUT、PATCH、DELETE 始终需要单次确认。私密模式禁用三个联网工具。搜索词会发送给 Bing 的 RSS 接口，无需单独配置密钥。
+
+联网工具仅支持公网 HTTP 和 HTTPS，不接受含账号密码的网址。读取请求最多跟随 5 次重定向，每次重新检查目标，写请求不跟随重定向。单次请求总时限 20 秒，响应上限 4 MiB，超限报错。API 工具返回状态码、ok、内容类型和文本正文。交互命令会进入会话记录，请勿在参数中填写凭证。
+
+`searchFiles` 在私密模式也可用。默认忽略大小写，按字面匹配 UTF-8 文件，跳过隐藏项、符号链接、二进制文件和 node_modules。模型可选用 `caseSensitive` 和相对路径 `pattern`。显式给出模式时也会搜索匹配的依赖文件。
+
+### 命令权限
+
+`/exec`、模型工具 `executeCommand` 和后台工具 `backgroundRun` 都通过权限 Hook 检查。运行 `/permissions` 查看命令策略。用 `HARNESS_COMMAND_MODE` 设置启动模式。已设置 `HARNESS_COMMANDS` 且未指定模式的项目继续使用 strict，其他项目默认使用 auto。
+
+| 模式 | 行为 |
+|---|---|
+| `auto` | 自动运行 Node 版本查询，macOS 和 Linux 还支持工作区内的 `ls`、`pwd` 及常用 `git status` 参数。其他命令需要预授权或交互确认。 |
+| `strict` | 命令和每个参数都要匹配白名单，默认仅有 `node --version`。 |
+| `trusted` | 在 auto 基础上，自动运行工作区内的单个 Node 或 Python 脚本，以及常用测试、构建、lint 和类型检查。只在信任项目代码时使用。 |
+
+例如 `HARNESS_COMMANDS=[["node","--version"],["node","--check","demo.js"]]` 在 strict 下替换白名单，在 auto 和 trusted 下提供预授权。审批界面按 Y 允许一次、N 拒绝。显示 A 时，按 A 可授权同一工作区和执行者在本次会话中通过同一工具重复运行相同命令与参数。授权按命令匹配，脚本内容可能改变。切换模式或重启清空会话授权。无交互终端时需要审批的命令会报错。工具禁用和强制询问仍然有效。
+
+命令使用工作区作为当前目录，只继承 PATH 和 SystemRoot。本机进程拥有当前用户权限，能访问工作区外的文件。`/exec` 不自动解释管道、重定向或变量。需要 Shell 时显式传入脚本，例如 `/exec sh -c "pwd && ls"`。前台异步执行，可按 Esc 中断，默认超时 60 秒。`HARNESS_COMMAND_TIMEOUT_MS` 以毫秒为单位，设为 0 可关闭超时。代码调用 `runCommand` 或 `dispatchTool` 执行前台命令时请使用 `await`。
+
+在 auto 或 trusted 下，设置 `HARNESS_BUILD_IMAGE` 为本地已有的可信 Linux 镜像，可将 `node --test` 和 npm、pnpm、yarn、bun 的 `test`、`run test`、`run build`、`run lint`、`run typecheck` 放进断网 Docker 容器。镜像需提供 sh、cp 和构建工具。容器以只读方式挂载整个工作区（含隐藏文件），复制到临时目录运行，退出后丢弃构建产物。配置后容器启动失败会报错。未配置时 auto 对未预授权的构建请求本机执行确认。
+
+`HARNESS_ALLOWED_TOOLS` 使用逗号分隔工具名，留空拒绝全部，未设置时允许可用工具。交互模式默认对模型的覆盖写入、定点编辑、工作树操作和连接 MCP 请求确认。直接输入 `/overwrite` 表示明确覆盖。`HARNESS_ASK_TOOLS` 覆盖默认确认规则，填入每次都需要确认的工具名，留空关闭额外询问。命令权限策略仍生效。
+
+每个工具由 `buildTool()` 创建，`getAllBaseTools()` 汇总内置工具，`dispatchTool()` 统一执行。`registerHook` 支持 `userPromptSubmit`、`beforeToolUse`、`postToolUse`、`stop`，按注册顺序执行，支持异步返回。返回 `true` 放行，拒绝或异常中止流程。执行后钩子无法撤销已完成的操作。`permission` 可按参数返回 `allow`、`deny` 或 `ask`，`approve` 处理询问。白名单拒绝优先。
+
+## 会话、技能和记忆
+
+在 `skills/<技能名>/SKILL.md` 使用两行 `---` 包围的 YAML 头，填写与目录名一致的 `name` 及 `description`。目录名使用小写字母、数字和连字符。每轮刷新技能目录和可用工具，按需加载正文。提示片段来自 [.harness/prompts.yaml](.harness/prompts.yaml)，可用 `HARNESS_PROMPT_FILE` 指定其他配置。缓存仅存静态片段，动态内容在运行时组装。工具定义、技能目录和 MCP 服务按名称排序。每次用户提问召回一次记忆，变化的召回结果、待办提醒和运行通知追加到消息尾部，随会话进入检查点。技能正文在本次提问结束时替换为按需加载标记。
+
+- `HARNESS_CONTEXT_BYTES` 默认 65536，按消息的 UTF-8 字节数触发去重、整轮裁剪、缩短旧输出和必要的模型摘要。设为 0 关闭。也可让模型调用 `compact`。
+- 可选 `HARNESS_CONTEXT_TOKENS` 或 `ask` 的 `contextTokens` 指定模型窗口。预留 8192 个输出 Token，首轮按每 Token 约 3 个 UTF-8 字节估算系统提示、工具定义和消息，后续工具轮按模型报告的输入量校准。显式设置字节阈值时取更早的触发线。达到可用空间 70% 时，有 resultRead 权限且分段已开启的工具结果按最多 8192 字节分段。超过 85% 时优先本地压缩，目标为 55%，保护首轮与最近两轮。仅在仍超出触发线且有可折叠内容时调用摘要模型。字节模式以设定阈值作为 85% 触发线。
+- `HARNESS_RESULT_BYTES` 默认 16384，超长工具结果保存在 `.harness-state/`，可用 `resultRead` 分段读取。设为 0 关闭。限制工具时应给需要长结果的任务开放 `resultRead`。
+- `.harness-memory/` 保存索引和原文。自动召回按标题关键词和偏好排序，最多传入 20 条索引和一条相关正文的前 1024 个字符。明确的长期偏好需确认后保存，每 10 次提问整理一次旧偏好记忆。`HARNESS_AUTO_MEMORY=0` 关闭自动召回和偏好处理。`HARNESS_ARCHIVE_MEMORY=0` 单独关闭压缩时的工具记录归档。
+- 工具输出和召回内容会发送给配置的模型。记忆和状态文件保存在本地，使用明文存储。一次性子 Agent 使用独立会话，无记忆工具和再次委派权限。
+
+## 持续运行
+
+交互命令行自动创建 `Runtime`。程序调用时可显式共享同一个实例和会话，使用结束后关闭。工作区或工具白名单变化时需要独立会话。
+
+```js
+import { ask, Runtime, createSession } from './dist/index.js';
+
+const runtime = new Runtime();
+const session = createSession();
+try {
+  console.log(await ask('创建任务 A 和依赖它的 B', { runtime, session }));
+  console.log(await ask('列出任务及其依赖', { runtime, session }));
+} finally {
+  await runtime.close();
+}
+```
+
+- `taskCreate`、`taskList`、`taskClaim`、`taskComplete` 和 `taskRelease` 管理 SQLite 持久任务。依赖完成后可原子领取。中断后可由主 Agent 释放未完成的任务，再重新认领。
+- `teamSpawn` 启动常驻队友。`teamList` 查看状态，`teamSend` 投递消息。`teamRequest` 和 `teamReply` 用 `request_id` 关联计划审批与关机回复。空闲时默认每 5 秒先查收件箱，再领取可用任务，60 秒无工作后关闭。邮箱与队友仅在当前运行时有效。
+- `taskWorktree` 可在已有提交的 Git 仓库根目录执行 `bind`、`keep`、`remove` 和 `events`。绑定会从 HEAD 创建 `codex/task-<id>` 分支，任务目录位于 `.harness-state/task-<id>`。领取后从下一轮开始切换工作区。移除时 Git 会拒绝未清理的改动，分支保留。
+- `backgroundRun` 异步运行允许的命令，`backgroundStatus` 查询完整输出。`cronCreate`、`cronList` 和 `cronDelete` 管理本机时区五段 cron 提醒。`persistent=true` 可跨重启保存，错过多次时合并为一次通知。交互模式空闲时显示通知并加入会话，模型运行中在下一轮读取。单次调用退出时关闭队友、后台进程和连接。
+- `HARNESS_MCP_SERVERS` 接受 JSON，如 `{"math":{"command":"node","args":["test-support/mcp-server.mjs"]}}`，也可用 `{"service":{"url":"https://example.org/mcp"}}` 配置 Streamable HTTP。只配置可信服务，stdio 会启动指定程序。调用 `mcpConnect` 后下一轮可使用 `mcp__math__square` 等工具。设置白名单时连接工具和远程工具都需要授权。
+
+`npm test` 编译并运行测试，单项超时 60 秒。模型协议使用本地响应样本，命令、临时 Git 仓库、SQLite 和 stdio MCP 服务实际运行。
+
+## 版本管理与内测发布
+
+在功能分支上提交改动，使用 `feat:`、`fix:`、`test:` 等前缀。向 main 提交 PR 后，GitHub Actions 在 Ubuntu 和 macOS 的 Node.js 22、24 上执行密钥检查、构建、单元测试和独立安装验证。
+
+本地用 `npm run check:secrets` 检查常见密钥格式，用 `npm run verify:package` 生成并验证 `release/` 下的内测包和校验和。发布前更新 CHANGELOG.md，合并到 main 后在干净的 main 上执行 `npm version prerelease --preid=alpha` 和 `git push origin main --follow-tags`。标签必须与包版本一致。标签工作流重新执行四组检查，通过后将已验证的 Ubuntu Node.js 24 安装包和校验和附到 GitHub Release。带预发布后缀的版本标记为 Pre-release。
