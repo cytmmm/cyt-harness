@@ -26,7 +26,7 @@ class Truncated extends Error {
 }
 
 // 在 SDK 解析和执行工具之前拦截被截断的响应。
-function guarded(model: LanguageModel, options: RecoveryOptions, state: { compacted: boolean }) {
+export function guarded(model: LanguageModel, options: Pick<RecoveryOptions, 'limits' | 'onEvent' | 'signal' | 'stream'>, state: { compacted: boolean }) {
   return wrapLanguageModel({
     model: typeof model === 'string' ? gateway(model) : model,
     middleware: {

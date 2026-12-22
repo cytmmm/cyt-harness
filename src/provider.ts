@@ -6,7 +6,7 @@ export function configuredModel(env: NodeJS.ProcessEnv = process.env, transport?
   const provider = env.AI_PROVIDER?.trim() || (baseURL ? 'compatible' : 'deepseek');
   if (provider === 'deepseek') {
     const apiKey = env.DEEPSEEK_API_KEY?.trim();
-    if (!apiKey) throw new Error('请在 .env 中填写 DEEPSEEK_API_KEY');
+    if (!apiKey) throw new Error('请设置环境变量 DEEPSEEK_API_KEY，或运行 cyt init 配置其他服务');
     return createDeepSeek({ apiKey, fetch: transport }).chat(model || 'deepseek-flash');
   }
   if (provider !== 'compatible') {

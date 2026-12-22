@@ -1,3 +1,4 @@
+import { contextMessage } from '../context.js';
 import { Welcome, Status, Activity, toolName, duration, type Tool } from './chrome.js';
 import { builtins, matchOptions, subcommands, type Option } from './commands.js';
 import { useEffect, useRef, useState } from 'react';
@@ -11,6 +12,7 @@ import { Editor, Composer, Picker, help, useEditorInput } from './editor.js';
 import { Approval, Message, clean, detail, preview, mint, gold, lilac, muted, type Entry } from './display.js';
 
 type Props = {
+  startup?: string;
   respond(line: string, controls: Pick<AskOptions, 'approve' | 'onEvent' | 'signal'>): Promise<string>;
   describe(error: unknown): string;
   runtime: Runtime;
@@ -97,7 +99,7 @@ function App(props: Props) {
   const editor = privateMode ? privateEditor : regular;
   const inputEditor = searching ? search : editor;
   const [, redraw] = useState(0);
-  const [entries, setEntries] = useState<Entry[]>([]);
+  const [entries, setEntries] = useState<Entry[]>(props.startup ? [{ kind: 'notice', text: props.startup }] : []);
   const [model, setModel] = useState(props.model);
   const [tokens, setTokens] = useState<number>();
   const [cache, setCache] = useState({ input: 0, cached: 0 });
@@ -173,7 +175,7 @@ function App(props: Props) {
       if (running.current || pending.current.length || props.currentSession() !== session) return;
       try {
         const notices = runtime.drain(!allowedTools || allowedTools.includes('cronCreate'));
-        if (notices.length) session.messages.push({ role: 'user', content: '运行通知数据 ' + JSON.stringify(notices) });
+        if (notices.length) session.messages.push(contextMessage('notice', '运行通知数据 ' + JSON.stringify(notices)));
         for (const text of notices) append({ kind: 'notice', text });
       } catch (error) {
         clearInterval(timer);
