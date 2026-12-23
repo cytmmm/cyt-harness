@@ -1,32 +1,22 @@
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { workspacePath } from '../tools/workspace.js';
 import type { ToolContext } from '../tools/buildTool.js';
 import { z } from 'zod';
+import { sameTests, type TestSource } from './testSources.js';
+import { createTwoFilesPatch } from 'diff';
+import { contract, assessment, review, assess, stepLabels, type Contract, type Review, type Assessment } from './contract.js';
+import { criteria, inferCriteria, type Criteria } from './intent.js';
+import { sourceFile, substantive, testFile, selectTest } from './evidence.js';
+export { criteria, inferCriteria, type Criteria } from './intent.js';
+import { capture, mergeCoverage, type PartialMatch, type Match, type Change } from './coverage.js';
+import { checkDependencies, dependencies } from './boundaryModules.js';
+import { examples, type Examples } from './boundaries.js';
 import { signature } from '../runLimits.js';
 
-export type Check = 'test' | 'build' | 'lint' | 'typecheck';
-export function checkKind(argv: readonly string[]): Check | undefined {
-  const [program, ...args] = argv;
-  if (args.some(x => /^(?:--(?:help|version|dry-run|if-present|listTests|collect-only|ignore-scripts)|-h)(?:=|$)/.test(x))) return;
-  if (program === 'node' && args[0] === '--test' && args.slice(1).every(x => !x.startsWith('-'))) return 'test';
-  if (['npm','pnpm','yarn','bun'].includes(program ?? '')) {
-    const task = args[0] === 'run' ? args[1] : args[0];
-    if (args.length !== (args[0] === 'run' ? 2 : 1)) return;
-    if (program === 'npm' && args[0] !== 'run' && task !== 'test') return;
-    if (task === 'test' || task === 'build' || task === 'lint' || task === 'typecheck') return task;
-  }
-  if (program === 'tsc' && args.length === 1 && args[0] === '--noEmit') return 'typecheck';
-  if (args.some(x => x.startsWith('-') && !['-m','-q','-v'].includes(x))) return;
-  if ((program === 'pytest' || (program === 'python' || program === 'python3') && args[0] === '-m' && args[1] === 'pytest') ||
-      ['cargo','go'].includes(program ?? '') && args[0] === 'test') return 'test';
-  if (['cargo','go'].includes(program ?? '') && args[0] === 'build') return 'build';
-}
-
-export function emptySuite(output: string) {
-  return /(?:^|\n)(?:# |ℹ )?(?:tests|pass) 0(?:\s|$)|no tests (?:found|collected|to run)|\[no test files\]|(?:^|\n).*0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out$/im.test(output) &&
-    !/(?:^|\n)(?:# |ℹ )?pass [1-9]|\b[1-9]\d* passed|\bok\s+\S+\s+\d+(\.\d+)?s/m.test(output);
-}
+import { nativeCoverage } from './nativeCoverage.js';
+import { checkKind, emptySuite, type Check } from './checks.js';
+export { checkKind, emptySuite, type Check } from './checks.js';
 
 export class CheckFailure extends Error {
   constructor(readonly argv: string[], readonly exitCode: number, output: string) {
@@ -34,67 +24,308 @@ export class CheckFailure extends Error {
   }
 }
 
-export const criteria = z.object({
-  change: z.boolean(), checks: z.array(z.enum(['test','build','lint','typecheck'])),
-  targets: z.array(z.string()), readOnly: z.boolean(),
+const writeReceipt = z.object({
+  path: z.string(), action: z.enum(['create','edit','delete']),
+  mode: z.enum(['create','overwrite','append','editFile','command']).optional(),
+  round: z.int().positive().optional(),
 });
-export type Criteria = z.infer<typeof criteria>;
+type WriteReceipt = z.infer<typeof writeReceipt>;
+const scriptReceipt = z.object({
+  program: z.enum(['node','python','python3']), script: z.string(), paths: z.array(z.string()),
+  overlapping: z.boolean(), round: z.int().positive().optional(),
+});
+const supplement = examples.extend({ path:z.string(), argv:z.array(z.string()), passed:z.boolean(), current:z.boolean(),
+  lines:z.array(z.int().positive()), issue:z.string() });
 export const report = z.object({
+  supplements:z.array(supplement).optional(),
+  scripts: z.array(scriptReceipt).optional(),
+  checkHistory: z.array(z.object({ argv: z.array(z.string()), passed: z.boolean(), writes: z.int().nonnegative() })).optional(),
+  writes: z.array(writeReceipt).optional(), tools: z.array(z.string()).optional(),
+  state: z.enum(['执行中','等待确认','待验证','完成','失败','中断']).optional(),
+  contract: contract.optional(), assessment: z.array(assessment).optional(), review: review.optional(),
+  additions: z.array(z.string()).optional(),
+  evidence: z.array(z.object({
+    argv: z.array(z.string()), current: z.boolean(), passed: z.boolean(),
+    matches: z.array(z.object({ path: z.string(), lines: z.array(z.int().positive()) })),
+  })).optional(),
+  gaps: z.array(z.string()).default([]),
+  outcome: z.enum(['unverified','verified','written','blocked','answer']).optional(),
   pendingChecks: z.array(z.array(z.string())).default([]), impact: z.array(z.string()).default([]),
   goal: z.string(), criteria, stage: z.string(), files: z.array(z.string()), checks: z.array(z.string()),
   missing: z.array(z.string()), recoveries: z.number(), verified: z.boolean(), plan: z.array(z.string()),
 });
 export type Report = z.infer<typeof report>;
-const testing = /(?:运行|执行|通过|修好|跑|重跑|验证|确保|修复).{0,12}(?:测试|用例)|(?:测试|用例).{0,8}(?:失败|通过|修好|跑一遍)|(?<![.\w-])(?:test|pytest|tests)\b(?![-.]\w)/i;
-export function inferCriteria(goal: string): Criteria {
-  const readOnly = /不要(?:改|写|动)|只(?:读|分析|看|解释|检查|排查)|先不(?:改|写|动)|read.only|do not (?:edit|modify)/i.test(goal);
-  const question = /^(为什么|如何|怎么|解释|分析|请解释|what|why|how|explain)/i.test(goal);
-  const change = !readOnly && !question && !/^(?:以后|今后|每次|记住|下次|这个项目要求)/.test(goal) && /修复|修好|改好|改掉|重构|实现|新增|添加|补上|创建文件|创建.{0,16}\.\w+|修改|改为|改成|写入|新建|生成文件|\b(fix|implement|refactor|create|modify|update|add)\b/i.test(goal);
-  const checks: Check[] = [];
-  const skip = /^(?:以后|今后|每次|记住|下次|这个项目要求)|(?:不要|不必|不用|无需|禁止|先不)(?:执行|运行|跑)?(?:任何)?测试|skip tests/i.test(goal);
-  if (!question && !skip && testing.test(goal) && !/只(?:分析|看|解释)/.test(goal)) checks.push('test');
-  if (!question && /运行构建|构建通过|编译通过|跑构建|npm run build|修复构建/i.test(goal)) checks.push('build');
-  if (!question && /类型检查|typecheck|tsc --noEmit/i.test(goal)) checks.push('typecheck');
-  if (!question && /\blint\b/i.test(goal)) checks.push('lint');
-  const targets = change ? Array.from(goal.matchAll(/(?:修复|修改|编辑|新建|创建|写入|更新|重构|\b(?:edit|modify|create|fix|update))\s*(?:文件\s*)?[\x60"']?(?:\.\/)?([\w/-]+(?:\.[\w-]+)*\.(?:[cm]?[jt]sx?|py|go|rs|md|txt|css|html|json|ya?ml|java))\b/gi), match => match[1]!) : [];
-  return { change, checks, targets, readOnly };
-}
-
 export function formatReport(r: Report) {
-  return [r.stage + ' · ' + r.goal, ...r.plan, '文件 · ' + (r.files.join('、') || '未记录写入'),
-    ...r.impact, ...r.checks, ...r.missing.map(reason => '待核对 · ' + reason),
+  const details = r.contract ? ['目标 · ' + r.contract.goal,
+    ...r.contract.constraints.map(s => '约束 · ' + s), ...r.contract.deliverables.map(s => '交付 · ' + s),
+    ...(r.assessment?.map(row => [row.state, row.expect, row.reason, ...row.evidence].filter(Boolean).join(' · ')) ??
+      r.contract.acceptance.map(item => '待验收 · ' + item.expect)),
+    ...(r.review?.omissions.map(item => '遗漏 · ' + item) ?? [])] : [];
+  return [r.stage + ' · ' + r.goal, ...details, ...(!r.evidence ? ['旧记录未保存检查与改动位置的关联'] : []), ...r.plan, '文件 · ' + (r.files.join('、') || '未记录写入'),
+    ...r.checks, ...r.gaps.map(item => '待验证 · ' + item), ...r.impact, ...r.missing.map(reason => '待核对 · ' + reason),
     '调整策略 ' + r.recoveries + ' 次'].join('\n');
 }
 
-type Receipt = { kind: Check; argv: string[]; passed: boolean; current: boolean };
+type BoundarySources = Map<string, { files:TestSource[]; check:()=>void }>;
+type Receipt = { sources:BoundarySources; partial: PartialMatch[]; kind: Check; output: string; tests: TestSource[]; argv: string[]; passed: boolean; current: boolean; matches: Match[] };
 export class Delivery {
   readonly files = new Set<string>();
   private uncertain = new Set<string>();
   interrupted(names: string[]) {
-    for (const name of names) this.uncertain.add(name);
+    for (const name of names) {
+      const file = /^(writeFile|editFile) (.+)$/.exec(name);
+      this.uncertain.add(file ? this.operation(file[1]!, { path: file[2] }) : name);
+    }
   }
   needsConfirmation(name: string, path?: string) {
-    return this.uncertain.has(name + (path ? ' ' + path : '')) &&
+    return this.uncertain.has(this.operation(name, { path })) &&
       (/^(?:writeFile|editFile|executeCommand|backgroundRun|desktopControl|httpRequest|subAgent|teamSend|taskWorktree|cronCreate)$/.test(name) ||
         name.startsWith('mcp__'));
   }
+  private supplements: z.infer<typeof supplement>[] = [];
   private receipts = new Map<string, Receipt>();
+  private checkHistory: { argv: string[]; passed: boolean; writes: number }[] = [];
   private attempts = new Set<string>();
-  private failures = new Map<string, string>();
+  private failures = new Set<string>();
   private corrections = new Set<string>();
   private stage = '分析项目';
+  private state: Report['state'] = '执行中';
+  private preview?: Review;
+  private items?: Assessment[];
+  private requirements?: Contract;
+  private instructions: string[] = [];
+  private previousReview = new Set<string>();
+  private reviewBlocked = false;
+  private writes: WriteReceipt[] = [];
+  private scripts: z.infer<typeof scriptReceipt>[] = [];
+  private startedScripts = new Set<string>();
+  beforeCommand(argv:string[]) {
+    const text = [this.goal,...this.instructions].join('\n');
+    const command = argv.join(' ');
+    if (argv.length!==2 || !/^(node|python3?)$/.test(argv[0]!) || !/\.(?:[cm]?js|py)$/.test(argv[1]!)) return;
+    const key = argv[0]+' '+posix.normalize(argv[1]!);
+    if (!/(?:仅|只)?(?:执行|运行|跑)\s*一次|(?:only\s+)?once\b/i.test(text) ||
+        !(text.includes(command) || text.includes(key))) return;
+    if (this.startedScripts.has(key) || this.scripts.some(s=>s.program+' '+posix.normalize(s.script)===key))
+      throw new Error('该脚本已尝试执行，用户限定一次，已阻止重复调用 · '+key);
+    this.startedScripts.add(key);
+  }
+  recordScript(program: 'node' | 'python' | 'python3', script: string, changes: {paths: string[]; overlapping: boolean}) {
+    this.scripts.push({ program, script, paths: [...changes.paths], overlapping: changes.overlapping, round: this.round });
+    this.invalidate();
+  }
+  private tools = new Set<string>();
+  private roundOffset = 0;
+  private round?: number;
+  beginRound(n: number) { this.round = this.roundOffset + n; }
+  get additions() { return [...this.instructions]; }
+  get contract() { return this.requirements; }
+  configure(value: Contract) {
+    this.requirements = value;
+    this.plan = stepLabels(value);
+    this.invalidate();
+    this.update('已规划 ' + value.steps.length + ' 步 · ' + value.acceptance.length + ' 项验收');
+  }
+  private invalidate() {
+    this.finalized = false;
+    this.items = undefined;
+    this.preview = undefined;
+  }
+  reviewInput(canRead: (path: string) => boolean) {
+    const changes = [];
+    for (const [path, { before, after }] of this.expected) {
+      if (!canRead(path)) { this.reviewBlocked = true; return; }
+      changes.push({ path, diff: createTwoFilesPatch(before === null ? '/dev/null' : path,
+        after === null ? '/dev/null' : path, before ?? '', after ?? '') });
+    }
+    const proofs = this.proofs();
+    const combined = mergeCoverage(proofs.filter(p=>p.current && p.passed).flatMap(p=>p.partial));
+    const checks = proofs.map(({ kind, argv, current, passed, matches, output, tests, partial }, i) =>
+      ({ id: i + 1, kind, argv, current, passed, matches, output,
+        partial: partial.map(p=>({path:p.path,missing:p.points.filter(point=>!point.hit).map(point=>point.offset)})),
+        supplements: this.supplements.filter(s => s.current && canRead(s.path) && JSON.stringify(s.argv) === JSON.stringify(argv)),
+        tests: current && passed ? tests.filter(test => canRead(test.path)) : [] }));
+    const scripts = this.scripts.filter(s => canRead(s.script)).map(s => ({
+      ...s, paths: s.paths.filter(path => this.files.has(path) && canRead(path)),
+    }));
+    const key = signature([this.instructions, [...this.tools].sort(), changes, scripts, checks.map(({ output: _, ...receipt }) => receipt)]);
+    if (this.previousReview.has(key)) throw new Error('独立审查后没有新改动或新证据，已停止重复审查');
+    return { key, data: { scripts, combined, checkHistory: this.checkHistory, tools: [...this.tools], constraints: this.requirements!.constraints, acceptance: this.requirements!.acceptance, changes, checks, writes: this.writes.filter(row => this.files.has(row.path)) } };
+  }
+  reviewed(key: string, value: Review) {
+    const items = assess(this.requirements!, value, this.files, this.proofs(),
+      new Set(this.writes.map(w => w.path)), [this.goal, ...this.instructions].join('\n'), this.scripts);
+    this.reviewBlocked = false;
+    this.items = items;
+    this.preview = value;
+    const defects = [...value.omissions, ...items.filter(item => item.state === '需修正')
+      .map(item => item.expect + ' · ' + item.reason)];
+    if (defects.length) {
+      this.previousReview.add(key);
+      this.retries++;
+      this.plan = ['处理独立审查意见', ...stepLabels(this.requirements!)];
+      this.update('独立审查发现问题');
+    } else this.update('已逐项核对验收证据');
+    return defects;
+  }
+  transition(state: NonNullable<Report['state']>) {
+    this.state = state;
+    if (state === '失败' || state === '中断') this.finalized = false;
+    this.update(state);
+  }
   private retries = 0;
   restore(previous: Report) {
     this.retries = previous.recoveries;
+    this.tools = new Set(previous.tools);
+    this.checkHistory = [...previous.checkHistory ?? []];
+    this.scripts = structuredClone(previous.scripts ?? []);
+    this.writes = this.writes.map((write, i) => {
+      const old = previous.writes?.[i];
+      return old && old.path === write.path && old.action === write.action ? old : write;
+    });
+    this.roundOffset = this.writes.reduce((last, write) => Math.max(last, write.round ?? 0), 0);
+    this.instructions = [...previous.additions ?? []];
+    this.requirements = previous.contract;
     this.plan = previous.plan;
     this.impact = previous.impact;
   }
   private plan: string[] = [];
   private target: Criteria;
-  private expected = new Map<string, { root: string; before: string | null; after: string }>();
+  private expected = new Map<string, Change>();
   impact: string[] = [];
   private get changed() { return this.files.size > 0; }
   private checked = false;
+  private substantive = new Set<string>();
+  private finalized = false;
+  private automatic = false;
+  private testWasChanged() {
+    return [...this.expected].some(([path, value]) => testFile(path) && value.before !== null &&
+      value.before !== value.after && !this.target.targets.includes(path));
+  }
+  get behavior() {
+    return this.target.behavior || !!this.implementation.length;
+  }
+  prepare(commands: readonly (readonly string[])[], external: boolean) {
+    const tests = commands.filter(c => checkKind(c) === 'test');
+    this.automatic = !external && this.behavior && !this.target.skipTests &&
+      (!!selectTest(tests, [...this.files]) || this.implementation.some(path => selectTest(tests, [path])));
+  }
+  private get implementation() {
+    return [...this.files].filter(path => sourceFile(path) && !testFile(path));
+  }
+  coverage(root: string, argv: readonly string[], canRead: (path: string) => boolean) {
+    const changes = new Map(this.implementation.filter(path => this.substantive.has(path) && canRead(path))
+      .map(path => [path, this.expected.get(path)!]));
+    if (['python3','python','pytest','go'].includes(argv[0] ?? '')) return nativeCoverage(root, changes, argv, canRead);
+    const v8 = capture(root, changes, canRead);
+    if (v8) return { env: { NODE_V8_COVERAGE: v8.dir }, close: v8.close, matches: () => v8.matches(), details: () => v8.details() };
+  }
+  diagnosisInput(canRead:(path:string)=>boolean) {
+    const failed = [...this.receipts.values()].filter(r=>r.current && !r.passed &&
+      this.checkHistory.some(item=>!item.passed && item.writes < this.writes.length && JSON.stringify(item.argv)===JSON.stringify(r.argv)));
+    if (!failed.length) return;
+    const changes = [];
+    for (const [path,{before,after}] of this.expected) {
+      if (!canRead(path)) return;
+      changes.push({path,diff:createTwoFilesPatch(path,path,before ?? '',after ?? '')});
+    }
+    if (!changes.length) return;
+    return {changes, failures:failed.map(r=>({argv:r.argv,output:r.output}))};
+  }
+  private proofs() {
+    return [...this.receipts.values()].map(r => ({
+      ...r, supplements: this.supplements.filter(s => s.current && s.passed && JSON.stringify(s.argv) === JSON.stringify(r.argv)),
+    }));
+  }
+  explicitlyRequested(argv: readonly string[]) {
+    if (argv.some(arg=>/\s/.test(arg)) || !checkKind(argv) || this.target.skipTests && checkKind(argv)==='test') return false;
+    const instructions = this.instructions.at(-1) ?? this.goal;
+    if (/只读|只分析|只看|不要执行|禁止执行|禁止运行|不允许运行|只解释|read.only|do not run/i.test(instructions)) return false;
+    return instructions.split(/[，。；\n,;]|然后/).some(part=>{
+      const match = /^\s*(?:请|帮我|先|只|仅)*\s*(?:运行|执行|跑|run)\s+(.+?)\s*$/i.exec(part);
+      return match?.[1]?.replace(/^\x60(.*)\x60$/,'$1')===argv.join(' ');
+    });
+  }
+  private get failedInspection() {
+    if (!this.target.readOnly || this.changed) return [];
+    return [...this.receipts.values()].filter(r=>r.current && !r.passed && this.explicitlyRequested(r.argv));
+  }
+  get limitedChecks() {
+    return /(?:仅|只)(?:能|准|允许)?\s*(?:执行|运行|跑)|禁止.{0,6}(?:新增|补充|额外)|不(?:要)?(?:增加|补充|新增).{0,6}(?:测试|用例)|only run|run only/i.test([this.goal,...this.instructions].join('\n'));
+  }
+  boundarySources(canRead:(path:string)=>boolean, allowed:(path:string)=>boolean):BoundarySources {
+    const sources:BoundarySources = new Map();
+    if (this.limitedChecks || this.target.skipTests || this.target.readOnly) return sources;
+    for (const path of this.implementation) {
+      const change = this.expected.get(path);
+      if (!change?.after || !allowed(path) || !canRead(path)) continue;
+      const files = dependencies(change.root,path,change.after,canRead);
+      if (files) sources.set(path,{ files, check:()=>checkDependencies(change.root,files,canRead) });
+    }
+    return sources;
+  }
+  boundaryInputs(canRead: (path:string)=>boolean) {
+    const candidates: {part:PartialMatch; argv:string[]; source:string; tests:TestSource[]; modules:TestSource[]}[] = [];
+    for (const receipt of this.receipts.values()) {
+      if (!receipt.current || !receipt.passed || receipt.argv[0] !== 'node' || receipt.argv[1] !== '--test' ||
+          !receipt.tests.length || receipt.tests.length !== receipt.argv.length-2 ||
+          receipt.tests.some(t => !canRead(t.path) || this.writes.some(w=>w.path===t.path))) continue;
+      for (const part of receipt.partial) {
+        if (!this.uncovered.includes(part.path) || !canRead(part.path)) continue;
+        const change = this.expected.get(part.path);
+        const source = receipt.sources.get(part.path);
+        if (!change?.after || !source || !source.files.every(f=>canRead(f.path))) continue;
+        source.check();
+        if (candidates.some(c=>c.part.path===part.path)) continue;
+        candidates.push({ part, argv:receipt.argv, source:change.after, tests:receipt.tests, modules:source.files });
+      }
+    }
+    return candidates;
+  }
+  boundaryResult(path:string, argv:string[], input:Examples, lines:number[], issue:string) {
+    this.invalidate();
+    this.supplements.push({path,argv,...input,lines,issue,passed:lines.length>0 && !issue,current:true});
+    this.update(issue ? '补充验证未通过' : '边界验证通过');
+  }
+  private get uncovered() {
+    const valid = this.proofs().filter(r => r.current && r.passed && r.kind === 'test');
+    const covered = new Set([...valid.flatMap(r=>[...r.matches,...r.supplements]),
+      ...mergeCoverage(valid.flatMap(r=>r.partial))].map(m=>m.path));
+    return this.implementation.filter(path => !covered.has(path));
+  }
+  private get gaps() {
+    const gaps: string[] = [];
+    for (const r of this.failedInspection) {
+      const cause=r.output.split(/\r?\n/).map(line=>line.trim()).find(line=>/Error[: ]|not found|failed|找不到|失败/i.test(line));
+      gaps.push('指定检查失败 · '+r.argv.join(' ')+(cause ? ' · '+cause : ''));
+    }
+    if (this.requirements && !this.items) gaps.push('尚未完成独立审查' + (this.reviewBlocked ? ' · 当前读取权限或敏感文件限制' : ''));
+    for (const item of this.items ?? []) {
+      if (item.state === '待验证' || item.state === '需修正') gaps.push(item.expect + ' · ' + item.reason);
+    }
+    if (this.preview?.omissions.length) gaps.push(...this.preview.omissions);
+    if (!this.behavior || !this.changed) return gaps;
+    if (this.target.skipTests) gaps.push('按要求未运行测试');
+    if (this.testWasChanged()) gaps.push('已有测试同时被改动，无法确认原有断言仍然通过');
+    if (!this.implementation.length) gaps.push('没有可关联的实现改动');
+    for (const path of this.uncovered) {
+      const partial = [...this.receipts.values()].filter(r=>r.passed && r.current).flatMap(r=>r.partial).filter(p=>p.path===path);
+      const lines = [...new Set(partial.flatMap(p=>p.points.filter(point=>!point.hit).map(point=>point.line)))];
+      gaps.push(path + ' · 缺少测试执行到改动位置的证据' + (lines.length ? ' · 未覆盖分支所在行 ' + lines.join(',') : ''));
+    }
+    for (const item of this.supplements) if (item.current && item.issue) gaps.push(item.path + ' · ' + item.issue);
+    return gaps;
+  }
+  get needsEvidence() { return !!this.gaps.length; }
+  pendingSummary() {
+    return [this.changed ? '改动已写入，行为尚未验证。' : '指定检查未通过，结果待验证。', ...this.gaps, ...this.snapshot().checks].join('\n');
+  }
+  finish() {
+    this.finalized = true;
+    this.state = this.needsEvidence ? '待验证' : '完成';
+    const stage = this.receipts.size ? '检查通过' : '已回读文件，未运行验证命令';
+    this.update(this.needsEvidence ? this.changed ? '已回读文件，结果待验证' : '检查未通过，待验证' : stage);
+  }
   private version = 0;
   private unresolved = new Set<string>();
   private active = false;
@@ -111,15 +342,28 @@ export class Delivery {
       ...this.target.checks.map(k => '验证 ' + k), '交付实际结果'];
   }
   steer(text: string) {
+    this.instructions.push(text);
+    for (const item of this.supplements) item.current=false;
+    this.requirements = undefined;
+    this.invalidate();
     const next = inferCriteria(text);
-    if (next.readOnly || /改成只|只需/.test(text)) this.target = next;
+    if (next.readOnly || /改成只|只需/.test(text)) {
+      const skipTests = next.skipTests || (this.target.skipTests && !next.checks.includes('test'));
+      this.target = { ...next, skipTests };
+      this.automatic = false;
+      if (next.readOnly) this.unresolved.clear();
+    }
     else {
       this.target.change ||= next.change;
+      this.target.behavior ||= next.behavior;
+      if (next.checks.includes('test')) this.target.skipTests = false;
       this.target.targets = [...new Set([...this.target.targets, ...next.targets])];
       if (next.change) this.target.readOnly = false;
       this.target.checks = [...new Set([...this.target.checks, ...next.checks])];
     }
-    if (/(?:不要|不用|跳过|禁止|无需)(?:再)?(?:跑|运行|执行)?测试/.test(text)) {
+    if (next.skipTests) {
+      this.target.skipTests = true;
+      this.automatic = false;
       this.target.checks = this.target.checks.filter(c => c !== 'test');
       for (const [key, r] of this.receipts) if (r.kind === 'test') this.unresolved.delete(key);
     }
@@ -143,25 +387,46 @@ export class Delivery {
         const old = this.expected.get(posix.normalize(path.replaceAll('\\','/')));
         if (old && (old.root !== root || old.after !== before)) throw new Error('现场文件已变更 · ' + path);
       },
-      record: (root: string, path: string, before: string | null, after: string) => {
-        parent?.record(root, path, before, after);
-        this.write(root, path, before, after);
+      bindChanges: (ctx?: ToolContext) => {
+        const bound = parent?.bindChanges?.(ctx);
+        return (root: string, changes: { path: string; before: string | null; after: string | null }[], note = '') => {
+          if (bound && !bound(root, changes, note)) return false;
+          for (const { path, before, after } of changes) {
+            if (!bound) parent?.record(root, path, before, after);
+            this.write(root, path, before, after, 'command');
+          }
+          return true;
+        };
+      },
+      record: (root: string, path: string, before: string | null, after: string | null, mode?: WriteReceipt['mode']) => {
+        parent?.record(root, path, before, after, mode);
+        this.write(root, path, before, after, mode);
       },
     };
   }
   verifyFiles() {
     for (const [path, value] of this.expected) {
-      if (!readFileSync(workspacePath(path, value.root)).equals(Buffer.from(value.after))) {
+      const file = workspacePath(path, value.root);
+      const exists = lstatSync(file, { throwIfNoEntry: false });
+      if (value.after === null ? exists : !exists || !readFileSync(file).equals(Buffer.from(value.after))) {
         throw new Error('现场文件已变更，需重新核对 · ' + path);
+      }
+    }
+    const root = this.expected.values().next().value?.root;
+    if (root) for (const receipt of this.receipts.values()) {
+      if (receipt.passed && receipt.current) {
+        sameTests(root, receipt.tests);
+        for (const part of receipt.partial) receipt.sources.get(part.path)?.check();
       }
     }
     this.checked = true;
   }
-  write(root: string, raw: string, before: string | null, after: string) {
+  write(root: string, raw: string, before: string | null, after: string | null, mode?: WriteReceipt['mode']) {
     if (before === after) return;
     const path = posix.normalize(raw.replaceAll('\\','/'));
     const prior = this.expected.get(path);
     const original = prior ? prior.before : before;
+    this.writes.push({ path, mode, round: this.round, action: after === null ? 'delete' : before === null ? 'create' : 'edit' });
     if (original === after) {
       this.files.delete(path);
       this.expected.delete(path);
@@ -169,41 +434,55 @@ export class Delivery {
       this.files.add(path);
       this.expected.set(path, { root, before: original, after });
     }
+    if (sourceFile(path) && substantive(path, original, after ?? '')) this.substantive.add(path);
+    else this.substantive.delete(path);
     this.active = true;
     this.checked = false;
+    this.invalidate();
     this.version++;
+    for (const item of this.supplements) item.current = false;
     for (const [key, r] of this.receipts) {
       r.current = false;
-      this.unresolved.add(key);
+      if (r.kind !== 'test' || !this.target.skipTests) this.unresolved.add(key);
     }
     this.update('已写入，核对影响范围');
   }
-  record(argv: string[], passed: boolean, start: number, output: string) {
+  record(argv: string[], passed: boolean, start: number, output: string, matches: Match[] = [], tests: TestSource[] = [], partial: PartialMatch[] = [], sources:BoundarySources = new Map()) {
     const kind = checkKind(argv);
     if (!kind) return;
     this.active = true;
     const key = JSON.stringify(argv);
-    const empty = kind === 'test' && emptySuite(output);
+    const empty = kind === 'test' && emptySuite(output, argv);
     const current = start === this.version;
-    this.receipts.set(key, { kind, argv, passed: passed && !empty, current });
+    if (start >= 0) this.checkHistory.push({ argv, passed: passed && !empty, writes: this.writes.length });
+    this.invalidate();
+    for (const item of this.supplements) if (item.passed && JSON.stringify(item.argv) === key) item.current = false;
+    this.receipts.set(key, { sources, kind, output, tests, partial, argv, passed: passed && !empty, current, matches });
     if (!passed || empty || !current) this.unresolved.add(key);
     else if (current) this.unresolved.delete(key);
     this.update(!current ? '检查期间文件变化，需重验' : empty ? '未发现测试' : passed ? '检查通过' : '分析失败原因');
   }
   recovery(tool: string, input: unknown, reason: string) {
-    const key = signature([tool, input, this.version]);
+    const key = signature([tool, input, [...this.expected].map(([path, entry]) => [path, entry.after]).sort()]);
     if (this.attempts.has(key)) throw new Error('同一操作在没有新改动时再次失败，已停止重复执行 · ' + reason);
     this.attempts.add(key);
-    if (tool !== 'executeCommand') this.failures.set(tool, reason);
+    if (tool !== 'executeCommand') this.failures.add(this.operation(tool, input));
     this.retries++;
     this.plan = ['分析失败回执', '换用有依据的修复方案', ...this.plan.filter(x => !/分析失败回执|换用有依据/.test(x))];
     this.update('调整策略 · ' + tool);
   }
-  succeeded(tool: string) {
-    this.failures.delete(tool);
+  private operation(tool: string, input: unknown) {
+    return tool + (input && typeof input === 'object' && 'path' in input && typeof input.path === 'string'
+      ? ' ' + posix.normalize(input.path.replaceAll('\\', '/')) : '');
+  }
+  succeeded(tool: string, input: unknown) {
+    this.tools.add(tool);
+    this.dismissFailure(tool, input);
+  }
+  dismissFailure(tool: string, input: unknown) {
+    this.failures.delete(this.operation(tool, input));
     if (tool === 'writeFile' || tool === 'editFile') {
-      this.failures.delete('writeFile');
-      this.failures.delete('editFile');
+      for (const name of ['readFile','writeFile','editFile']) this.failures.delete(this.operation(name, input));
     }
   }
   missing(answer = '') {
@@ -211,34 +490,83 @@ export class Delivery {
     if (this.target.change && !this.changed) missing.push('缺少实际文件改动');
     for (const path of this.target.targets) if (!this.files.has(path)) missing.push('未修改目标文件 ' + path);
     const required = new Set(this.target.checks);
+    if (this.automatic && this.changed) required.add('test');
+    if (this.target.behavior && this.changed) {
+      const code = [...this.files].filter(p => sourceFile(p) && !testFile(p));
+      if (code.length && !code.some(p => this.substantive.has(p))) missing.push('仅改动注释或空白，尚未修复实际逻辑');
+      if (this.testWasChanged() && /不(?:要)?改(?:动|写)?测试|保留测试|不(?:要)?修改测试|do not (?:edit|modify) tests/i.test(this.goal))
+        missing.push('必须恢复用户要求保留的测试原文');
+      if (!code.length && [...this.files].every(testFile) && !this.target.targets.some(testFile) &&
+          !/修复测试|修好测试|fix tests?/i.test(this.goal)) missing.push('仅修改了测试，缺少实现改动');
+    }
+    if (this.target.readOnly && !this.active && !this.changed) return missing;
     if (!this.active && !this.changed && /^(为什么|如何|怎么|解释|分析|请解释|what|why|how|explain)/i.test(this.goal)) return missing;
     if (!this.changed && /(?:已修复|已修改|已写入|已经(?:修复|修改|写入)|I (?:fixed|modified|wrote)\b)/i.test(answer)) missing.push('缺少实际写入回执');
     if (/(?:构建|编译)(?:已)?(?:完成|通过|成功)|build (?:passed|succeeded)/i.test(answer)) required.add('build');
     if (/类型检查(?:已)?通过|typecheck passed/i.test(answer)) required.add('typecheck');
     if (/lint (?:passed|通过)/i.test(answer)) required.add('lint');
-    if (/(?:测试|用例).{0,6}(?:全部)?通过|tests? (?:passed|passing)|all tests pass/i.test(answer) && !/未通过|未运行|没有运行|无法确认/.test(answer)) required.add('test');
+    const failed = this.failedInspection;
+    const claims = answer.split(/[。！？\n]/).filter(s => !/未通过|未运行|未执行|没有运行|无法确认|无法运行|不可用|未验证|没有执行|未实际|没有实际|无法验证|未能|不能确认|not run/i.test(s));
+    if (claims.some(s => /(?:测试|用例)(?:已|全部|均|都|已全部|全部已|已成功|已运行并)?\s*通过|tests? (?:passed|passing)|all tests pass/i.test(s))) required.add('test');
     for (const k of required) {
-      if (![...this.receipts.values()].some(r => r.kind === k && r.passed && r.current)) missing.push('缺少最新的 ' + k + ' 通过记录');
+      if (!failed.some(r=>r.kind===k) && ![...this.receipts.values()].some(r => r.kind === k && r.passed && r.current)) missing.push('缺少最新的 ' + k + ' 通过记录');
     }
-    for (const key of this.unresolved) missing.push('需复验 ' + this.receipts.get(key)!.argv.join(' '));
-    for (const name of this.failures.keys()) if (name !== 'executeCommand') missing.push(name + ' 失败尚未解决');
+    for (const key of this.unresolved) {
+      const receipt = this.receipts.get(key)!;
+      if (!failed.includes(receipt)) missing.push('需复验 ' + receipt.argv.join(' '));
+    }
+    for (const name of this.failures) missing.push(name + ' 失败尚未解决');
     return missing;
   }
   pendingCommands(commands: readonly (readonly string[])[]) {
+    if (this.limitedChecks) {
+      const request = [this.goal,...this.instructions].join('\n');
+      const named = commands.filter(cmd => request.includes(cmd.join(' ')));
+      const selected = named.length ? named : commands.filter(cmd => cmd.some(arg=>testFile(arg) && request.includes(arg)));
+      if (selected.length) commands = selected;
+      else if (this.receipts.size) commands = commands.filter(cmd=>this.receipts.has(JSON.stringify(cmd)));
+      else if (commands.length>1 && !/(?:原|现有|已有)测试/.test(request)) return [];
+    }
     const unresolved = [...this.unresolved].filter(key => {
       const receipt = this.receipts.get(key)!;
       return !receipt.current;
     }).map(key => this.receipts.get(key)!.argv);
-    for (const kind of this.target.checks) {
-      if ([...this.unresolved].some(key => this.receipts.get(key)!.kind === kind)) continue;
-      const candidates = commands.filter(c => checkKind(c) === kind);
-      if (candidates.length === 1 && ![...this.receipts.values()].some(r => r.kind === kind && r.current && r.passed))
-        unresolved.push([...candidates[0]!]);
+    const required = new Set(this.target.checks);
+    if (this.automatic) required.add('test');
+    // A passing unrelated test never discharges a more specific authorized check.
+    if (this.automatic && this.uncovered.length) {
+      const candidates = commands.filter(c => checkKind(c) === 'test');
+      for (const path of this.uncovered) {
+        const next = selectTest(candidates, [path]);
+        if (!next) continue;
+        const key = JSON.stringify(next);
+        if (!this.receipts.get(key)?.current && !unresolved.some(cmd => JSON.stringify(cmd) === key)) unresolved.push([...next]);
+      }
     }
-    return unresolved;
+    if (this.automatic && !this.limitedChecks) {
+      const partial = new Set([...this.receipts.values()].filter(r=>r.passed && r.current).flatMap(r=>r.partial.map(p=>p.path)));
+      for (const path of this.uncovered.filter(p=>partial.has(p))) {
+        for (const cmd of commands) {
+          if (checkKind(cmd)!=='test' || cmd[0]!=='node') continue;
+          const base = posix.parse(path).name;
+          if (!cmd.some(arg=>posix.dirname(posix.normalize(arg))===posix.dirname(path) &&
+              posix.basename(arg).startsWith(base+'.') && testFile(arg))) continue;
+          const key=JSON.stringify(cmd);
+          if (!this.receipts.get(key)?.current && !unresolved.some(item=>JSON.stringify(item)===key)) unresolved.push([...cmd]);
+        }
+      }
+    }
+    for (const kind of required) {
+      if (unresolved.some(cmd => checkKind(cmd) === kind) || [...this.unresolved].some(key => this.receipts.get(key)!.kind === kind)) continue;
+      const candidates = commands.filter(c => checkKind(c) === kind);
+      const selected = kind === 'test' ? selectTest(candidates, [...this.files]) : candidates.length === 1 ? candidates[0] : undefined;
+      if (selected && ![...this.receipts.values()].some(r => r.kind === kind && r.current && r.passed))
+        unresolved.push([...selected]);
+    }
+    return unresolved.filter(cmd=>commands.some(c=>JSON.stringify(c)===JSON.stringify(cmd)));
   }
   challenge(missing: string[]) {
-    const key = signature([this.version, missing]);
+    const key = signature([this.instructions, [...this.expected].sort(), missing]);
     if (this.corrections.has(key)) throw new Error('任务未验收 · ' + missing.join('、') + '。请核对目标、权限或测试命令');
     this.corrections.add(key);
     this.active = true;
@@ -246,10 +574,28 @@ export class Delivery {
     return '交付检查未通过，不能宣称已完成。' + missing.join('、') + '。请继续实际处理。若受阻，请说明阻碍和已完成部分。';
   }
   snapshot(): Report {
-    const checks = [...this.receipts.values()].map(r => (r.current ? r.passed ? '通过' : '未通过' : '需重验') + ' · ' + r.argv.join(' '));
+    const evidence = [...this.receipts.values()].map(({argv, current, passed, matches}) => ({argv, current, passed, matches}));
+    const checks = [...this.receipts.values()].map(r => {
+      const label = (r.current ? r.passed ? '通过' : '未通过' : '需重验') + ' · ' + r.argv.join(' ');
+      if (!r.current || !r.passed || r.kind !== 'test' || !this.behavior) return label;
+      const hits = r.matches.map(m => m.path + ':' + m.lines.join(','));
+      return label + (hits.length ? ' → 执行到 ' + hits.join('、') : ' · 未确认覆盖改动');
+    });
+    const combined = mergeCoverage([...this.receipts.values()].filter(r=>r.passed && r.current).flatMap(r=>r.partial));
+    for (const item of combined) checks.push('多条通过记录联合覆盖 · '+item.path+':'+item.lines.join(','));
+    for (const item of this.supplements) {
+      if (item.current) checks.push('独立边界验证 · ' + item.path + ' · ' + item.cases.length + ' 项 · ' +
+        (item.passed ? '联合覆盖 ' + item.lines.join(',') : item.issue));
+    }
     const missing = this.missing();
-    return { pendingChecks: [...this.receipts.values()].map(r => r.argv), impact: this.impact,
+    const verified = this.finalized && !missing.length && this.checked && !this.needsEvidence &&
+      (this.changed || [...this.receipts.values()].some(r => r.current && r.passed));
+    const outcome = missing.length ? 'blocked' : verified ? checks.length ? 'verified' : 'written'
+      : this.changed || this.failedInspection.length ? 'unverified' : 'answer';
+    return { state: this.state, supplements:structuredClone(this.supplements), scripts: structuredClone(this.scripts), checkHistory: structuredClone(this.checkHistory), tools: [...this.tools], writes: structuredClone(this.writes), contract: structuredClone(this.requirements), assessment: structuredClone(this.items),
+      review: structuredClone(this.preview), additions: [...this.instructions],
+      outcome, evidence, gaps: this.gaps, pendingChecks: [...this.receipts.values()].filter(r => !this.target.skipTests || r.kind !== 'test').map(r => r.argv), impact: this.impact,
       goal: this.goal, stage: this.stage, criteria: structuredClone(this.target), files: [...this.files], checks,
-      missing, recoveries: this.retries, verified: !missing.length && this.checked && (this.changed || [...this.receipts.values()].some(r => r.current && r.passed)), plan: [...this.plan] };
+      missing, recoveries: this.retries, verified, plan: [...this.plan] };
   }
 }

@@ -3,9 +3,11 @@ import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { processOptions, takeCommand } from './tools/commandPolicy.js';
+import { watchCommand, type CommandChanges } from './tools/commandChanges.js';
 import type { ToolContext } from './tools/buildTool.js';
 
-type Job = { id: string; owner: string; status: 'running' | 'completed' | 'failed'; stdout: string; stderr: string };
+type Job = { id: string; owner: string; status: 'running' | 'completed' | 'failed'; stdout: string; stderr: string;
+  changes?: CommandChanges };
 
 export class Jobs {
   private jobs = new Map<string, Job>();
@@ -21,7 +23,10 @@ export class Jobs {
         /^\d+$/.test(args[2]!) && args[3] === '--exit-status') {
       Object.assign(options.env, { HOME: homedir(), GH_CONFIG_DIR: process.env.GH_CONFIG_DIR, GH_PROMPT_DISABLED: '1' });
     }
-    const child = spawn(program, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+    const finish = watchCommand(workspace, context, '后台命令 ' + job.id);
+    let child;
+    try { child = spawn(program, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (error) { finish?.(false); throw error; }
     this.processes.set(job.id, child);
     let complete!: () => void;
     this.pending.set(job.id, new Promise<void>(resolve => { complete = resolve; }));
@@ -31,10 +36,15 @@ export class Jobs {
     child.on('error', error => job.stderr += error.message);
     child.once('close', (code, signal) => {
       this.processes.delete(job.id);
-      this.pending.delete(job.id);
-      complete();
       job.status = code === 0 ? 'completed' : 'failed';
       if (code !== 0) job.stderr += '\n进程失败 · ' + (signal ?? code);
+      try { job.changes = finish?.(); }
+      catch (error) {
+        job.status = 'failed';
+        job.stderr += '\n后台变更核对失败 · ' + String(error);
+      }
+      this.pending.delete(job.id);
+      complete();
       this.notify(job.owner, JSON.stringify({ ...job, stdout: job.stdout.slice(-1024), stderr: job.stderr.slice(-1024) }));
     });
     return { id: job.id, status: job.status };

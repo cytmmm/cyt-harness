@@ -4,7 +4,11 @@ import type { Router } from './routing.js';
 import type { ToolContext } from '../tools/buildTool.js';
 
 export function status(run: Run) {
-  return run.progress.status ?? (run.progress.done ? '完成' : '未完成');
+  const { status, delivery, done } = run.progress;
+  if (status) return status;
+  if (delivery?.state) return delivery.state;
+  if (delivery?.outcome === 'unverified') return '待验证';
+  return done ? '完成' : '未完成';
 }
 
 const date = (time: string) => new Date(time).toLocaleString('zh-CN', { hour12: false });
@@ -30,7 +34,7 @@ function echo(history: Iterable<Run>, input: string) {
     for (const other of paths) if (other !== path) counts.set(other, (counts.get(other) ?? 0) + 1);
     if (path) lines.push(headline(run), ...(run.answer ? ['任务结论 · ' + run.answer] : []), ...remaining(run), resume(run));
   }
-  if (!lines.length && !counts.size) return '暂无文件回忆 · 仅统计自动进度中的 writeFile 和 editFile';
+  if (!lines.length && !counts.size) return '暂无文件回忆 · 仅统计已记录的文件改动';
   const related = [...counts].sort((a, b) => b[1] - a[1]).map(([name, count]) => name + ' × ' + count);
   return [path ? '文件回忆 · ' + path : '文件回忆 · /echo 文件路径', ...lines,
     ...(path && related.length ? ['共同修改'] : []), ...related].join('\n');

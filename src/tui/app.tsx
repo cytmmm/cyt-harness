@@ -4,7 +4,8 @@ import { Companion } from './buddy.js';
 import { contextMessage } from '../context.js';
 import { category } from '../personal/routing.js';
 import { Welcome, Status, Activity, toolName, duration, type Tool } from './chrome.js';
-import { builtins, matchOptions, subcommands, type Option } from './commands.js';
+import { builtins, common, matchOptions, subcommands, type Option } from './commands.js';
+import { completed, evidenceSummary, fileSummary, Journal, logRows, phase } from './delivery.js';
 import { useEffect, useRef, useState } from 'react';
 import { Box, Text, Static, render, useApp, useStdout } from 'ink';
 import stringWidth from 'string-width';
@@ -89,7 +90,7 @@ function Tasks({ runtime, session, allowedTools, describe, page, size }: Props &
 const noTools: string[] = [];
 const privatePanelTools = ['todoWrite'];
 
-function App(props: Props) {
+export function App(props: Props) {
   const { runtime, session, allowedTools, budget, describe } = props;
   const { exit } = useApp();
   const { stdout } = useStdout();
@@ -124,6 +125,10 @@ function App(props: Props) {
   const [approval, setApproval] = useState<'no' | 'yes' | 'always'>('no');
   const [offset, setOffset] = useState(0);
   const [delivery, setDelivery] = useState<import('../agent/acceptance.js').Report>();
+  const journal = useRef<Journal | undefined>(undefined);
+  const [details, setDetails] = useState(false);
+  const [logPage, setLogPage] = useState(0);
+  const [actions, setActions] = useState<Option[]>();
   const [desktopStage, setDesktopStage] = useState('');
   const [active, setActive] = useState<Tool[]>([]);
   const pending = useRef<Decision[]>([]);
@@ -136,7 +141,7 @@ function App(props: Props) {
   const [mood, setMood] = useState('(^.^) 就绪');
   const stopped = useRef(false);
   const current = pending.current[0];
-  const suggestion = !searching && !started && !current && !editor.value && props.mode() !== 'private' && props.suggestion();
+  const suggestion = !searching && !started && !current && !actions && !editor.value && props.mode() !== 'private' && props.suggestion();
   const choices = [
     ['仅本次', '/rules once'], ['保存到项目', '/rules save project'],
     ['保存到个人', '/rules save personal'], ['忽略', '/rules ignore'],
@@ -163,15 +168,20 @@ function App(props: Props) {
   const atEnd = left === inputEditor.value;
   const palette = !hidden && !current && !started && !searching && atEnd && left.startsWith('/');
   const commandSearch = palette && !/\s/.test(left);
-  const options = searching ? editor.search(search.value).map(value => ({ value, label: '历史' } as Option))
+  const options = actions ?? (searching ? editor.search(search.value).map(value => ({ value, label: '历史' } as Option))
     : fileQuery != null ? matchOptions(files?.dir === dir ? files?.values ?? [] : [], fileQuery.slice(dir?.length ?? 0))
-    : commandSearch ? matchOptions([...builtins, ...props.workflows()], left.slice(1))
-    : palette ? subcommands(left, props.models) : [];
+    : commandSearch ? left === '/' ? common : matchOptions([...builtins, ...props.workflows()], left.slice(1))
+    : palette ? subcommands(left, props.models) : []);
   const showPicker = !current && (searching || fileQuery != null || commandSearch || options.length > 0);
-  const title = searching ? '搜索历史' : fileQuery != null
+  const title = actions ? '本次任务' : searching ? '搜索历史' : fileQuery != null
     ? files?.dir !== dir ? '读取目录…' : files?.error ?? '引用文件' : '命令';
   const focus = Math.min(pick, Math.max(0, options.length - 1));
   const height = Math.max(1, Math.min(6, rows - 10));
+  const latest = journal.current?.session === props.currentSession() ? journal.current : undefined;
+  const showLog = details && latest && !current && !history && !showPicker && !panel;
+  const lines = showLog ? logRows(latest.lines.map(clean), Math.max(1, cols - 2)) : [];
+  const pages = Math.max(1, Math.ceil(lines.length / height));
+  const end = lines.length - Math.min(pages - 1, logPage) * height;
   const append = (entry: Entry) => setEntries(items => [...items, entry]);
   function decide(allow: boolean) {
     pending.current.shift()?.resolve(allow);
@@ -208,6 +218,9 @@ function App(props: Props) {
 
   async function submit(line: string) {
     if (!line) return;
+    setDetails(false);
+    setActions(undefined);
+    setLogPage(0);
     if (line.startsWith('/permissions ')) grants.current.clear();
     if (line === '/exit') { stop(); exit(); return; }
     if (line === '/timeline') {
@@ -216,15 +229,20 @@ function App(props: Props) {
       return;
     }
     if (line === '/tasks') { setTaskPage(0); setPanel(open => !open); return; }
-    append({ kind: 'user', text: line.match(/^\/(?:profile|dna)\s+import(?=\s)/)?.[0] ?? line });
+    const visible = line.match(/^\/(?:profile|dna)\s+import(?=\s)/)?.[0] ?? line;
+    append({ kind: 'user', text: visible });
     if (line === '/help') { append({ kind: 'local', text: help }); return; }
     const abort = new AbortController();
     running.current = abort;
     steering.current = !line.startsWith('/');
     controller.current = new Steering();
     const tools = new Map<string, Tool>();
-    const start = Date.now();
+    const log = new Journal(visible, props.currentSession());
+    const start = log.started;
+    if (!/^\/result(?: |$)/.test(line)) journal.current = log;
+    const verbose = process.env.HARNESS_VERBOSE === '1';
     let calls = 0;
+    let passedTools = 0;
     let requests = 0;
     let usage = 0;
     let cacheInput = 0;
@@ -233,8 +251,10 @@ function App(props: Props) {
     setStarted(start);
     function onEvent(event: HarnessEvent) {
       if (abort.signal.aborted || stopped.current) return;
+      log.session = props.currentSession();
       switch (event.type) {
         case 'request':
+          log.lines.push('请求 ' + (requests + 1) + ' · ' + event.model);
           setRound(++requests);
           setModel(event.model);
           setBytes(event.contextBytes);
@@ -254,9 +274,15 @@ function App(props: Props) {
             setTokens(total => (total ?? 0) + event.tokens!);
           }
           break;
-        case 'delivery': setDelivery(event.report); break;
+        case 'delivery':
+          log.delivery(event.report);
+          setDelivery(event.report);
+          break;
         case 'desktopProgress': setDesktopStage(event.text); break;
-        case 'notice': append({ kind: 'notice', text: event.text }); break;
+        case 'notice':
+          if (!log.notice(event.text) && (verbose || !/^(?:本次已返回用量|项目索引 · |可复用流程 · |可用 \/lessons save |相关经验 · )/.test(event.text)))
+            append({ kind: 'notice', text: event.text });
+          break;
         case 'toolStart':
           calls++;
           tools.set(event.id, { name: event.name, detail: detail(event.input), start: Date.now() });
@@ -264,7 +290,9 @@ function App(props: Props) {
           break;
         case 'toolEnd': {
           const tool = tools.get(event.id);
-          if (tool) append({ kind: 'tool', name: toolName(tool.name), detail: tool.detail,
+          if (tool && event.success) passedTools++;
+          if (tool) log.lines.push([event.success ? '✓' : '×', toolName(tool.name), tool.detail, duration(Date.now() - tool.start)].join(' '));
+          if (tool && (!event.success || verbose)) append({ kind: 'tool', name: toolName(tool.name), detail: tool.detail,
             time: duration(Date.now() - tool.start), success: event.success });
           tools.delete(event.id);
           setActive([...tools.values()]);
@@ -286,21 +314,33 @@ function App(props: Props) {
       });
       abort.signal.throwIfAborted();
       if (line.startsWith('/buddy') || steering.current) setBuddy(props.buddy());
-      setMood(line === '/buddy pet' ? '(^3^) 咕噜咕噜' : '(^o^) 完成');
+      setMood(log.report ? phase(log.report) : line === '/buddy pet' ? '(^3^) 咕噜咕噜' : '(^o^) 完成');
       if (line.startsWith('/model ')) {
         setModel(props.models[props.mode()] ?? props.models.default ?? props.model);
         setBytes(Buffer.byteLength(JSON.stringify(props.currentSession().messages)));
       }
       const local = requests === 0;
       append({ kind: local || line.startsWith('/parallel ') ? 'local' : 'answer', text });
-      if (!local) append({ kind: 'summary', text: [duration(Date.now() - start),
-        calls ? calls + ' 次工具调用' : '', usage ? usage.toLocaleString() + ' tokens' : '',
-        cacheInput ? '命中 ' + cacheHits + ' · 未命中 ' + (cacheInput - cacheHits) : ''].filter(Boolean).join('  ·  ') });
+      if (/^\/result (undo|commit)\b/.test(line)) journal.current = undefined;
     } catch (error) {
-      setMood(abort.signal.aborted ? '(-.-) 已暂停' : '(>_<) 出错了');
+      log.stopped = abort.signal.aborted ? '中断' : '失败';
+      setMood(abort.signal.aborted ? '(-.-) 已停止' : '(>_<) 出错了');
       append(abort.signal.aborted ? { kind: 'notice', text: '已中断，已完成的工具操作仍然生效。' }
         : { kind: 'error', text: describe(error) });
     } finally {
+      log.ended = Date.now();
+      const r = log.report;
+      if (r) {
+        const title = log.stopped ?? phase(r);
+        append({ kind: 'receipt', title: title + ' · ' + duration(log.ended - start),
+          verified: !log.stopped && completed(r),
+          lines: [fileSummary(r), evidenceSummary(r)].filter(Boolean) });
+      }
+      const stats = [
+        !r && duration(log.ended - start), calls && '工具成功 ' + passedTools + '/' + calls,
+        usage && usage.toLocaleString() + ' tokens', verbose && cacheInput && '命中 ' + cacheHits + ' · 未命中 ' + (cacheInput - cacheHits),
+      ].filter(Boolean).join('  ·  ');
+      if (stats && (requests || r)) append({ kind: 'summary', text: stats });
       if (editor === regular && props.currentSession() !== session && !line.startsWith('/')) {
         editor.forgetLast(line);
       }
@@ -349,6 +389,39 @@ function App(props: Props) {
       }
       return;
     }
+    if (actions) {
+      if (key.escape || (key.ctrl && input === 'g')) setActions(undefined);
+      else if (key.upArrow || key.downArrow) setPick((focus + (key.upArrow ? -1 : 1) + options.length) % options.length);
+      else if (key.return || key.tab) {
+        const option = actions[focus]!;
+        setPick(0);
+        setActions(undefined);
+        if (option.needsInput || key.tab) {
+          editor.set(option.value + (option.needsInput ? ' ' : ''));
+          setHidden(true);
+        } else void submit(option.value);
+      }
+      return;
+    }
+    if (!current && key.ctrl && input === 'g' && !running.current && !editor.value && !searching) {
+      try {
+        const choices = latest?.saved ? latest.actions(props.timeline()) : [];
+        if (!choices.length) append({ kind: 'notice', text: '无法唯一定位本次任务，请用 Ctrl+L 核对时间轴。' });
+        else { setPick(0); setPanel(false); setActions(choices); }
+      } catch (error) { append({ kind: 'error', text: describe(error) }); }
+      return;
+    }
+    if (!current && !showPicker && key.ctrl && input === 'o' && latest) {
+      setDetails(value => !value);
+      setPanel(false);
+      setLogPage(0);
+      return;
+    }
+    if (showLog && (key.pageUp || key.pageDown)) {
+      setLogPage(n => Math.max(0, Math.min(pages - 1, n + (key.pageUp ? 1 : -1))));
+      return;
+    }
+    if (showLog && key.escape && !running.current) { setDetails(false); return; }
     if (key.ctrl && input === 'l' && !running.current) { void submit('/timeline'); return; }
     if (key.ctrl && input === 'p' && steering.current && running.current) {
       const pause = !controller.current.waiting;
@@ -356,7 +429,9 @@ function App(props: Props) {
       while (pending.current.length) decide(false);
       setActive([]);
       setDraft('');
-      setDesktopStage(pause ? '已暂停 · Ctrl+P 继续或输入新要求' : '');
+      setDesktopStage('');
+      journal.current?.lines.push(pause ? '请求暂停' : '继续任务');
+      redraw(n => n + 1);
       return;
     }
     if (current) {
@@ -482,9 +557,14 @@ function App(props: Props) {
   const firstStep = Math.max(0, stepIndex - Math.floor(height / 2));
   const draftHeight = Math.min(Math.max(2, (stdout.rows || 24) - 10),
     draft.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(stringWidth(line) / cols)), 0));
-  const commandHint = builtins.find(item => editor.value === item.value + ' ')?.hint;
+  const commandHint = /^\/result commit run-[a-f0-9-]{36} $/.test(editor.value) ? '填写提交说明，按 Enter 核对差异' :
+    builtins.find(item => editor.value === item.value + ' ')?.hint;
   const hint = commandHint ? '参数  ' + commandHint : panel ? 'Ctrl+T 收起' :
-    started ? steering.current ? 'Enter 补充 · Esc 中断' : 'Esc 中断' : searching ? 'Esc 返回' : editor.value ? 'Ctrl+J 换行' : '/ 命令   @ 文件';
+    started ? '' : searching ? 'Esc 返回' : editor.value ? 'Ctrl+J 换行' : '/ 命令   @ 文件';
+  const paused = controller.current.waiting;
+  const evidence = delivery && evidenceSummary(delivery);
+  const controls = [steering.current && 'Enter 补充', steering.current && (paused ? 'Ctrl+P 继续' : 'Ctrl+P 暂停'),
+    'Esc 停止', showLog ? 'Ctrl+O 收起' : 'Ctrl+O 明细'].filter(Boolean).join(' · ');
   return <>
     <Static items={entries}>{(item, i) => <Message entry={item} key={i}/>}</Static>
     {history && <Box flexDirection="column" borderStyle="round" borderColor={lilac} paddingX={1}>
@@ -505,25 +585,33 @@ function App(props: Props) {
     {panel && !started && !current && !showPicker && <Tasks {...props} session={props.currentSession()}
       page={taskPage} size={Math.max(1, rows - 13)}
       allowedTools={privateMode ? !allowedTools || allowedTools.includes('todoWrite') ? privatePanelTools : noTools : allowedTools}/>}
-    {!!draft && !current && <Box flexDirection="column" height={draftHeight} overflow="hidden" justifyContent="flex-end">
-      <Box flexShrink={0}><Text>{clean(draft)}</Text></Box>
+    {!!draft && !showLog && !current && (!delivery || process.env.HARNESS_VERBOSE === '1') && <Box flexDirection="column" height={draftHeight} overflow="hidden" justifyContent="flex-end">
+      <Box flexShrink={0}><Text>{delivery ? '草稿 · 尚未验收  ' : ''}{clean(draft)}</Text></Box>
     </Box>}
-    {!!started && !current && delivery && <Box flexDirection="column">
-      <Text color={lilac} wrap="truncate">{clean([delivery.stage, delivery.files.join('、'), ...delivery.checks].filter(Boolean).join(' · '))}</Text>
-      <Text dimColor wrap="truncate">{clean(delivery.plan.join(' → '))}</Text>
+    {showLog && <Box paddingX={1} flexDirection="column">
+      <Text color={lilac}>执行明细 {pages > 1 && (pages - logPage) + '/' + pages + ' · PgUp/PgDn'}</Text>
+      {lines.slice(Math.max(0, end - height), end).map((line, i) => <Text key={i}>{line}</Text>)}
     </Box>}
-    {!!started && !current && <Activity stage={desktopStage} start={started} tools={active} writing={!!draft} round={round}/>}
+    {!!started && !current && !showLog && delivery && <Box paddingX={1} flexDirection="column">
+      {!!delivery.files.length && <Text color={lilac} wrap="truncate-middle">{clean(fileSummary(delivery))}</Text>}
+      {evidence && <Text dimColor>{evidence}</Text>}
+      {process.env.HARNESS_VERBOSE === '1' && <Text dimColor wrap="truncate">{clean(delivery.plan.join(' → '))}</Text>}
+    </Box>}
+    {!!started && !current && <Activity stage={desktopStage || (delivery && phase(delivery))} paused={paused}
+      start={started} tools={active} writing={!!draft} round={round} verbose={process.env.HARNESS_VERBOSE === '1'}/>}
     {suggestion && <Box flexDirection="column" borderStyle="round" borderColor={gold} paddingX={1}>
       <Text color={gold}>◆ 保存这条规则？  {clean(suggestion.text)}</Text>
       <Text>{choices.map(([label], index) => <Text key={label} inverse={index === selection}> {label} </Text>)}</Text>
       <Text dimColor>← → 选择 · Enter 确认 · Esc 忽略</Text>
     </Box>}
     {showPicker && <Picker pending={fileQuery !== undefined && (files?.dir !== dir || !!files?.error)} options={options} selected={focus} title={title} height={height} cols={cols}/>}
-    {buddy.enabled && <Companion pet={buddy} mood={current ? '(o_?) 等你确认' : started ?
+    {buddy.enabled && <Companion pet={buddy} mood={current ? '(o_?) 等你确认' : started && paused ? '(-.-) 已暂停' : started ?
       active.length ? '(o.o) 正在操作' : '(-_-) 思考中' : mood}/>}
+    {!!started && !current && <Text color={muted}> {controls}</Text>}
     {current ? <Approval request={current.request} yes={approval === 'yes'} alwaysSelected={approval === 'always'} offset={offset} size={page}/> :
       <Composer editor={inputEditor} busy={!!started} cols={cols} history={searching}
-        hint={started && steering.current ? ' Enter 调整计划 · Ctrl+P 暂停/继续 · Esc 结束' : undefined}/>}
+        hint={started ? steering.current ? ' 输入补充要求' : undefined : latest?.report ?
+          (latest.saved && !latest.stopped ? ' Ctrl+G 本次结果 ·' : '') + (showLog ? ' Ctrl+O 收起' : ' Ctrl+O 执行明细') : undefined}/>}
     {!current && commandHint && <Text color={gold}>  {hint}</Text>}
     <Status mode={props.mode()} model={model} tokens={tokens} cache={cache} bytes={bytes} budget={currentBudget} cols={cols}
       hint={commandHint ? '' : hint}/>

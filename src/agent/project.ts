@@ -1,11 +1,11 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { buildTool, type ToolContext } from '../tools/buildTool.js';
 import { workspacePath } from '../tools/workspace.js';
+import { entries, permits, projectFiles, source } from './projectFiles.js';
+import { projectKnowledge } from './projectMemory.js';
 
-const ignored = new Set(['node_modules','dist','build','coverage','target','vendor','__pycache__']);
-const source = /\.[cm]?[jt]sx?$/;
 const manifest = z.object({
   name: z.string().optional(), main: z.string().optional(), module: z.string().optional(),
   bin: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
@@ -14,23 +14,17 @@ const manifest = z.object({
   devDependencies: z.record(z.string(), z.string()).default({}),
 });
 
-function entries(ctx: ToolContext, dir = '.') {
-  ctx.signal?.throwIfAborted();
-  return readdirSync(workspacePath(dir, ctx.workspace), { withFileTypes: true })
-    .filter(e => !e.name.startsWith('.') && !ignored.has(e.name) && (e.isFile() || e.isDirectory()));
-}
-
 function inspect(ctx: ToolContext) {
   const root = entries(ctx);
   const files = root.filter(e => e.isFile()).map(e => e.name);
   const read = (name: string) => readFileSync(workspacePath(name, ctx.workspace), 'utf8');
   let pkg: z.infer<typeof manifest> | undefined;
   let manifestError: string | undefined;
-  if (files.includes('package.json')) {
+  if (files.includes('package.json') && permits(ctx, 'readFile', { path: 'package.json' })) {
     const raw = read('package.json');
     try { pkg = manifest.parse(JSON.parse(raw)); }
-    catch (error) {
-      manifestError = '无法解析 package.json · ' + String(error);
+    catch {
+      manifestError = '无法解析 package.json，请检查 JSON 语法和字段类型';
       ctx.notify?.(manifestError);
     }
   }
@@ -41,7 +35,9 @@ function inspect(ctx: ToolContext) {
   if (files.includes('Cargo.toml')) commands.push(['cargo','test'],['cargo','build']);
   if (files.includes('go.mod')) commands.push(['go','test','./...'],['go','build','./...']);
   if (files.includes('pyproject.toml') || files.includes('pytest.ini')) commands.push(['python','-m','pytest']);
+  if (files.some(f => /^test_.*\.py$/.test(f))) commands.push(['python3','-m','unittest','discover']);
   if (files.some(f => /\.test\.[cm]?js$/.test(f))) commands.push(['node','--test']);
+  for (const test of files.filter(f => /\.test\.[cm]?ts$/.test(f))) commands.push(['node','--test',test]);
   const modules = root.filter(e => e.isDirectory()).map(e => e.name);
   const entry = files.filter(f => /^(index|main|app|server|cli)\./.test(f));
   if (modules.includes('src')) {
@@ -60,16 +56,9 @@ async function relationships(ctx: ToolContext, symbol?: string, changed: string[
   const ts = await import('typescript');
   const code = new Map<string, string>();
   const docs = new Map<string, string>();
-  function visit(dir: string) {
-    for (const e of entries(ctx, dir)) {
-      const path = posix.join(dir, e.name);
-      if (e.isDirectory()) visit(path);
-      else if (source.test(path) || /\.mdx?$/.test(path)) {
-        (source.test(path) ? code : docs).set('/' + path, readFileSync(workspacePath(path, ctx.workspace), 'utf8'));
-      }
-    }
+  for (const path of projectFiles(ctx, true)) {
+    (source.test(path) ? code : docs).set('/' + path, readFileSync(workspacePath(path, ctx.workspace), 'utf8'));
   }
-  visit('.');
   // Resolve imports against the permitted in-memory source set only.
   const options = { allowJs: true, noLib: true, types: [], jsx: ts.JsxEmit.Preserve,
     moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext };
@@ -130,3 +119,11 @@ export const projectInfo = buildTool({
     return { ...inspect(ctx), references: symbol || files?.length ? await relationships(ctx, symbol, files) : [] };
   },
 });
+
+type ContextQuery = { files: string[]; targets: string[]; query: string; remember: boolean };
+
+export async function projectContext(ctx: ToolContext, request: ContextQuery) {
+  const info = await projectInfo.execute({ files: request.files }, ctx);
+  const knowledge = request.remember ? await projectKnowledge(ctx, request) : undefined;
+  return { ...info, knowledge };
+}

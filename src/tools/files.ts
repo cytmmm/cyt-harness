@@ -18,7 +18,7 @@ export const editFile = buildTool({
     const after = data.slice(0, at) + newText + data.slice(at + oldText.length);
     checkpoints?.check(workspace ?? process.cwd(), path, data);
     writeFileSync(target, after);
-    checkpoints?.record(workspace ?? process.cwd(), path, data, after);
+    checkpoints?.record(workspace ?? process.cwd(), path, data, after, 'editFile');
     return { path, replaced: 1 };
   },
 });

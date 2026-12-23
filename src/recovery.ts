@@ -63,12 +63,12 @@ export function createRecovery(options: RecoveryOptions) {
   const state = { compacted: false };
   let model = guarded(options.model, options, state);
   let switched = false;
-  let compacted = false;
-  let maxOutputTokens = 8192;
 
   return async function recoverStep<T>(initial: ModelMessage[], invoke: (request: Request) => Promise<T>, changed = false, high?: number) {
     state.compacted = changed;
-    if (options.contextTokens) maxOutputTokens = 8192;
+    // Retry the same step at most once after shrinking. Later steps may fill the window again.
+    let compacted = false;
+    let maxOutputTokens = 8192;
     let messages = initial;
     let retries = 0;
     let overloaded = 0;

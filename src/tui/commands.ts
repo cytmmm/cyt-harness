@@ -24,6 +24,8 @@ const catalog: [string, string, string?][] = [
 export const builtins: Option[] = catalog.map(([name, label, hint]) => ({
   value: '/' + name, label, hint, needsInput: !!hint,
 }));
+export const common = ['/result','/history','/project','/me','/model','/jobs','/help','/exit']
+  .map(name => builtins.find(item => item.value === name)!);
 export const commands = builtins.map(item => item.value);
 
 export function matchOptions(options: Option[], phrase: string) {

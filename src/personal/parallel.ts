@@ -1,4 +1,5 @@
 import { existsSync, lstatSync, mkdtempSync, readFileSync, unlinkSync } from 'node:fs';
+import { Delivery } from '../agent/acceptance.js';
 import { merge } from './changes.js';
 import { cp, rm } from 'node:fs/promises';
 import { basename, join, posix } from 'node:path';
@@ -16,7 +17,7 @@ const change = z.strictObject({ path: z.string(), before: z.string().nullable(),
 type Change = z.infer<typeof change>;
 const result = z.strictObject({
   key: z.enum(['A', 'B', 'C']), answer: z.string(), usage: z.string(),
-  files: z.array(change), test: z.string(), error: z.string().optional(),
+  files: z.array(change), test: z.string(), verified: z.boolean().optional(), error: z.string().optional(),
 });
 type Result = z.infer<typeof result>;
 const report = z.strictObject({ scope: z.string(), results: z.array(result) });
@@ -32,17 +33,17 @@ function requireAccess(ctx: Context) {
 }
 
 function summary(rows: Result[]) {
-  const ranked = rows.filter(r => !r.error && r.files.length).map(r => {
+  const ranked = rows.filter(r => !r.error && r.files.length && r.verified === true).map(r => {
     const tokens = Number(r.usage.match(/(\d+) tokens/)?.[1] ?? 0);
     const size = r.files.reduce((n, f) => n + Buffer.byteLength(f.after), 0);
-    return { key: r.key, verified: r.test.startsWith('测试通过'), tokens, size, count: r.files.length };
+    return { key: r.key, tokens, size, count: r.files.length };
   });
-  const score = (r: typeof ranked[number]) => (r.verified ? 60 : 0) + 20 / r.count +
+  const score = (r: typeof ranked[number]) => 60 + 20 / r.count +
     (ranked.every(item => item.tokens > 0) ? 10 * Math.min(...ranked.map(item => item.tokens)) / r.tokens : 0) +
     10 * (1 + Math.min(...ranked.map(item => item.size))) / (1 + r.size);
   ranked.sort((a,b) => score(b) - score(a));
-  const review = ranked.length && !ranked[0]?.verified ? '尚无通过测试的候选，暂不推荐' : ranked.length ? '推荐 ' + ranked[0]!.key + ' · 按测试通过、文件数、用量和文件体积评分 · ' +
-    ranked.map(r => r.key + ' ' + score(r).toFixed(1)).join(' / ') : '没有可用方案';
+  const review = ranked.length ? '推荐 ' + ranked[0]!.key + ' · 按测试通过、文件数、用量和文件体积评分 · ' +
+    ranked.map(r => r.key + ' ' + score(r).toFixed(1)).join(' / ') : '没有验证充分的候选，暂不推荐';
   return ['平行世界 · A / B / C', review, ...rows.map(r => [
     r.key, strategies[r.key], r.files.length + ' 个文件', r.test, r.usage,
     r.error ? '失败 · ' + r.error : r.files.length ? '可查看差异' : '无改动',
@@ -206,6 +207,7 @@ export async function runParallel(goal: string, ctx: Context, options: AskOption
             if (prior && prior.after !== before) throw new Error('候选文件发生并发修改 · ' + path);
           },
           record(_, raw, before, after) {
+            if (after === null) throw new Error('候选方案不支持删除文件 · ' + raw);
             const path = posix.normalize(raw.replaceAll('\\', '/'));
             const prior = changes.get(path);
             changes.set(path, { path, before: prior ? prior.before : before, after });
@@ -215,8 +217,15 @@ export async function runParallel(goal: string, ctx: Context, options: AskOption
       row.files = [...changes.values()].filter(f => f.before !== f.after);
       if (row.files.length && test) {
         row.test = '测试未通过 · ' + test.join(' ');
-        await dispatchTool('executeCommand', { command: test[0], args: test.slice(1) }, { ...ctx, workspace });
-        row.test = '测试通过 · ' + test.join(' ');
+        const delivery = new Delivery(goal, () => {});
+        for (const file of row.files) delivery.write(workspace, file.path, file.before, file.after);
+        await dispatchTool('executeCommand', { command: test[0], args: test.slice(1) }, { ...ctx, workspace, delivery });
+        delivery.verifyFiles();
+        delivery.finish();
+        const report = delivery.snapshot();
+        row.verified = report.verified && !!report.evidence?.some(r => r.current && r.passed && r.matches.length);
+        row.test = '测试通过 · ' + test.join(' ') + (row.verified ? '' :
+          ' · 改动待验证 ' + [...report.gaps, ...report.missing].join('、'));
       }
       for (const f of row.files) {
         if (current(workspace, f.path) !== f.after) throw new Error('验证期间文件发生变化 · ' + f.path);

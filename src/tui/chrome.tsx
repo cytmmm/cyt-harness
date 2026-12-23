@@ -53,8 +53,8 @@ export function duration(ms: number) {
   return ms < 1000 ? ms + 'ms' : (ms / 1000).toFixed(1) + 's';
 }
 
-export function Activity({ start, tools, writing, round, stage }: {
-  stage?: string; start: number; tools: Tool[]; writing: boolean; round: number;
+export function Activity({ start, tools, writing, round, stage, verbose, paused }: {
+  stage?: string; start: number; tools: Tool[]; writing: boolean; round: number; verbose?: boolean; paused?: boolean;
 }) {
   const [now, setNow] = useState(Date.now);
   const quiet = process.env.CYT_REDUCED_MOTION === '1' || process.env.INK_SCREEN_READER === 'true';
@@ -65,13 +65,14 @@ export function Activity({ start, tools, writing, round, stage }: {
   const elapsed = Math.max(0, now - start);
   const wave = ['▂▃▅▇▅','▃▅▇▅▃','▅▇▅▃▂','▇▅▃▂▃','▅▃▂▃▅','▃▂▃▅▇'];
   return <Box flexDirection="column" paddingX={1}>
-    {tools.map((tool, i) => <Text key={i} wrap="truncate-end">
-      <Text color={gold}>◇ {toolName(tool.name)} </Text>{clean(tool.detail)}
+    {(verbose ? tools : tools.slice(0, 1)).map((tool, i) => <Text key={i} wrap="truncate-end">
+      <Text color={gold}>◇ {toolName(tool.name)}{!verbose && tools.length > 1 ? '等 ' + tools.length + ' 项' : ''} </Text>{clean(tool.detail)}
     </Text>)}
     <Text wrap="truncate-end">
-      <Text color={mint}>{quiet ? '◆' : wave[Math.floor(elapsed / 120) % wave.length]}  </Text>
-      {stage || (tools.length ? '调用工具' : writing ? '正在回复' : round ? '等待模型' : '处理中')}
-      <Text color={muted}>   {Math.floor(elapsed / 1000)}s{round > 1 ? ' · 请求 ' + round : ''}   Esc 中断</Text>
+      <Text color={paused ? gold : mint}>{paused ? 'Ⅱ' : quiet ? '◆' : wave[Math.floor(elapsed / 120) % wave.length]}  </Text>
+      <Text color={muted}>{Math.floor(elapsed / 1000)}s   </Text>
+      {paused ? '已暂停' : stage ? clean(stage) : tools.length ? '调用工具' : writing ? '正在回复' : round ? '等待模型' : '处理中'}
+      <Text color={muted}>{round > 1 ? ' · 请求 ' + round : ''}</Text>
     </Text>
   </Box>;
 }

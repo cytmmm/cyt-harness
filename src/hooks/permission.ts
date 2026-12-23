@@ -1,5 +1,6 @@
+import { checkKind } from '../agent/acceptance.js';
 import { checkWrite } from '../personal/rules.js';
-import { planCommand, authorizeLaunch } from '../tools/commandPolicy.js';
+import { planCommand, authorizeLaunch, commandSchema } from '../tools/commandPolicy.js';
 import type { PermissionRequest, ToolContext } from '../tools/buildTool.js';
 import type { ToolHook } from './registry.js';
 
@@ -7,7 +8,21 @@ export const permissionHook: ToolHook = {
   name: 'checkPermission',
   run({ tool, input, context }) {
     if (!tool.checkPermission(context)) throw new Error('没有执行权限 · ' + tool.name);
-    if (context.delivery?.required.readOnly && ['writeFile', 'editFile'].includes(tool.name)) throw new Error('本次任务只读，禁止写入');
+    const target = context.delivery?.required;
+    if (target?.readOnly) {
+      const reads = ['projectInfo','listDirectory','glob','searchFiles','readFile','resultRead','memoryRead','memorySearch',
+        'calculate','currentTime','todoWrite','loadSkill','taskList','teamList','backgroundStatus','backgroundList',
+        'cronList','webSearch','webFetch','compact'];
+      const httpRead = tool.name === 'httpRequest' && ['GET','HEAD'].includes(String((input as {method?: string})?.method ?? 'GET'));
+      let inspection = false;
+      if (tool.name === 'executeCommand') {
+        const {command,args=[]} = commandSchema.parse(input);
+        const argv = [command,...args];
+        inspection = !!context.commands?.some(c=>JSON.stringify(c)===JSON.stringify(argv)) &&
+          !!context.delivery?.explicitlyRequested(argv);
+      }
+      if (!reads.includes(tool.name) && !httpRead && !inspection) throw new Error('本次任务只读，禁止执行 · ' + tool.name);
+    }
     checkWrite(tool.name, input, context);
     if (tool.name === 'memoryWrite' && context.candidate) throw new Error('候选偏好需要用户确认');
     const request: PermissionRequest = { name: tool.name, input, workspace: context.workspace, actor: context.actor };
@@ -41,6 +56,14 @@ export const permissionHook: ToolHook = {
       }
     }
     const command = tool.name === 'executeCommand' || tool.name === 'backgroundRun';
+    if (target?.skipTests && ['subAgent','teamSpawn','teamSend'].includes(tool.name)) throw new Error('本次任务禁止测试，无法将执行权限交给其他 Agent');
+    if (command && context.delivery?.required.skipTests) {
+      const request = input as { command: string; args?: string[] };
+      const argv = [request.command, ...request.args ?? []];
+      if (checkKind(argv) === 'test' || argv.some(arg => /^(?:--test|tests?|test:.*|unittest|pytest|vitest|jest|mocha)(?:=|$)/.test(arg))) {
+        throw new Error('本次任务禁止运行测试');
+      }
+    }
     const plan = command ? planCommand(input, context) : undefined;
     if (plan) {
       request.workspace = plan.workspace;

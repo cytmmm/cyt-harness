@@ -58,9 +58,14 @@ export function Markdown({ value }: { value: string }) {
 
 export type Entry = { kind: 'user' | 'answer' | 'local' | 'error' | 'notice'; text: string }
   | { kind: 'tool'; name: string; detail: string; success: boolean; time: string }
+  | { kind: 'receipt'; title: string; lines: string[]; verified: boolean }
   | { kind: 'summary'; text: string };
 
 export function Message({ entry }: { entry: Entry }) {
+  if (entry.kind === 'receipt') return <Box flexDirection="column" paddingX={1}>
+    <Text color={entry.verified ? mint : gold} bold>{clean(entry.title)}</Text>
+    {entry.lines.map((line, i) => <Text key={i}>{clean(line)}</Text>)}
+  </Box>;
   if (entry.kind === 'summary') return <Text color={muted} wrap="truncate-end">  └ {clean(entry.text)}</Text>;
   if (entry.kind === 'tool') return <Text wrap="truncate-end">
     <Text color={entry.success ? mint : 'red'}>{entry.success ? '  ✓ ' : '  × '}</Text>
