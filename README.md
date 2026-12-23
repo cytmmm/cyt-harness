@@ -1,29 +1,46 @@
-# CYT Harness
+# ![CYT Harness](docs/images/banner.svg)
 
-CYT 是一个终端编程助手，支持 DeepSeek 和兼容 Chat Completions 的模型。你可以在任务执行中改变要求，沿时间轴回到某一轮，也可以把同一个问题交给三个独立会话尝试，再比较代码和测试结果。
+<p align="center">
+  <strong>在终端里和 AI 一起写代码。随时调整方向，回到关键步骤，或同时比较三种方案。</strong>
+</p>
 
-**版本提示**　以下演示使用本分支源码和本地示例数据。已发布的 `0.2.0-beta.1` 安装包尚未包含这些新功能。体验演示请按[源码启动](#源码启动)操作。
+<p align="center">
+  <a href="#源码启动">快速开始</a> ·
+  <a href="#平行世界">对比方案</a> ·
+  <a href="#个人习惯与项目规则">CYT DNA</a> ·
+  <a href="#使用手册">使用手册</a>
+</p>
 
-## 从上次写完代码的地方继续
+![按 Ctrl+L 打开任务时间轴，选中第 5 步并按 b 从这里继续](docs/images/timeline.gif)
 
-示例中，CYT 先写入 `math.cjs`，随后添加测试。如果想从写完实现的那一步换个思路，按 `Ctrl+L` 打开时间轴，用方向键选中第 5 步的 ◆，再按 `b`。CYT 会恢复当时的对话和待办，磁盘上的测试文件仍然保留。
+**想从写完 `math.cjs` 的那一步继续？** 按 <kbd>Ctrl+L</kbd>，选中第 5 步的 ◆，按 <kbd>b</kbd>。对话和待办会回到那一刻，后来写的测试文件仍留在磁盘上。
 
-![在 CYT 终端打开时间轴，移动到第 5 步并按 b 接续对话](docs/images/timeline.gif)
+[查看静态截图](docs/images/timeline.png) · [常用操作](#常用操作) · [了解文件回退](#运行中补充要求与回顾任务)
 
-[查看时间轴静态截图](docs/images/timeline.png) · [了解回放与文件回退](#运行中补充要求与回顾任务)
+## 源码启动
 
-| 想做什么 | 在交互终端操作 |
-| --- | --- |
-| 执行中改变要求 | 输入新要求，按 Enter 重新规划。按 `Ctrl+P` 暂停或继续 |
-| 查看近期进展和 CI | `/brief` 汇总任务、Git 状态与 GitHub Actions |
-| 查某个文件为什么改过 | `/echo math.cjs` 查看关联任务、提交说明和潜在引用 |
-| 对比三种实现 | `/parallel run 优化缓存命中率`，再用 `/parallel diff B` 查看差异 |
-| 换台电脑继续 | `/pack 加法修复`，将生成的文件复制到目标项目后用 `/unpack 加法修复` 预览 |
-| 保存个人习惯 | `/dna` 查看个人与项目约定，`/lessons` 查阅失败经验 |
+> **版本提示**　演示使用当前源码和本地示例数据。内测包 [v0.2.0-beta.1](https://github.com/cytmmm/cyt-harness/releases/tag/v0.2.0-beta.1) 尚未包含演示中的新功能。
 
-## 安装内测版
+准备 **Node.js 22.13 或更高版本**。在仓库根目录执行以下命令，最后一行应输出 `3`，无需模型密钥。
 
-使用 Node.js 22.13 或更高版本。内测用户从同一 GitHub Release 下载安装包和 `SHA256SUMS`，进入下载目录执行以下命令。
+```sh
+npm ci
+npm run build
+npm start -- /calc 1 + 2
+```
+
+**开始对话**　参考 [.env.example](.env.example)，在本地 `.env` 或环境变量中设置 `DEEPSEEK_API_KEY`，然后运行 `npm start`。默认模型为 `deepseek-flash`。进入终端后可以试试这句话。
+
+> 读一下 package.json，告诉我这个项目怎么启动、怎么跑测试。先不要改文件。
+
+使用兼容 Chat Completions 的服务时，设置 `AI_PROVIDER=compatible`、`AI_BASE_URL`、`AI_MODEL` 和服务要求的 `AI_API_KEY`。[查看模型配置](#模型选择)
+
+### 安装内测版
+
+<details>
+<summary><strong>从 GitHub Release 安装、检查或回退版本</strong></summary>
+
+从 [GitHub Release](https://github.com/cytmmm/cyt-harness/releases/tag/v0.2.0-beta.1) 下载同一版本的安装包和 `SHA256SUMS`，进入下载目录执行以下命令。
 
 ```sh
 shasum -a 256 -c SHA256SUMS
@@ -31,38 +48,79 @@ npm install -g ./cyt-harness-0.2.0-beta.1.tgz
 cyt /calc 1 + 2
 ```
 
-结果应为 `3`。用 `cyt --help` 和 `cyt --version` 核对安装。运行 `cyt init` 选择模型，也可直接执行 `cyt init deepseek` 或 `cyt init compatible 模型名称 http://localhost:11434/v1`。设置写入 `~/.cyt/model.json`，设置 AI_PROVIDER 或 AI_BASE_URL 时优先使用环境配置。密钥从环境变量读取。`cyt doctor` 只做本地检查，进入交互界面后可用 `/doctor`。在环境变量中配置 `DEEPSEEK_API_KEY` 后运行 `cyt`。回退时下载目标版本的两个文件，核对校验和后用对应文件名重新安装。
+结果应为 `3`。用 `cyt --help` 和 `cyt --version` 核对安装。
 
-## 源码启动
+运行 `cyt init` 选择模型，也可直接执行 `cyt init deepseek` 或 `cyt init compatible 模型名称 http://localhost:11434/v1`。设置写入 `~/.cyt/model.json`，设置 `AI_PROVIDER` 或 `AI_BASE_URL` 时优先使用环境配置。密钥从环境变量读取。`cyt doctor` 只做本地检查，进入交互界面后可用 `/doctor`。在环境变量中配置 `DEEPSEEK_API_KEY` 后运行 `cyt`。
 
-在仓库根目录，将 `DEEPSEEK_API_KEY` 放在本地 `.env` 或环境变量中。启动前执行以下命令。
+回退时下载目标版本的两个文件，核对校验和后用对应文件名重新安装。
 
-```sh
-npm ci
-npm run build
-npm start
+</details>
+
+## 常用操作
+
+| 想做什么 | 在 CYT 终端里操作 |
+| --- | --- |
+| 随时插嘴 | 任务运行时输入新要求，按 <kbd>Enter</kbd> 重新规划。<kbd>Ctrl+P</kbd> 暂停或继续 |
+| 看昨天的进展 | `/brief` 汇总改动、待办、Git 状态和 CI 结果 |
+| 查文件为什么改过 | `/echo math.cjs` 查看关联任务、提交说明和潜在引用 |
+| 排查一次失败 | `/blackbox` 查看模型请求、工具回执和耗时，`/lessons save 解决办法` 记下经验 |
+| 换电脑继续 | `/pack 登录重构` 生成工作胶囊，复制到目标项目后用 `/unpack 登录重构` 预览 |
+| 叫出终端伙伴 | `/buddy on` 开启 ASCII 伙伴，`/buddy name 小墨` 给它取名 |
+
+输入 `/` 搜索命令，输入 `@` 选择文件。按 <kbd>Ctrl+R</kbd> 搜索历史，按 <kbd>Ctrl+T</kbd> 查看任务进度。
+
+## 平行世界
+
+同一个问题，CYT 会从同一份工作区快照出发，分别尝试**最小改动、可维护性、性能**三种方案。三个模型会话各自计费。配置唯一的预授权测试命令后，每个副本都会运行测试。
+
+先生成方案，再查看 B 改了什么。
+
+```text
+/parallel run 优化缓存命中率
+/parallel diff B
 ```
 
-默认使用 DeepSeek 官方接口和 `deepseek-flash`，可用 `AI_MODEL` 指定模型。接入兼容服务时，设置 `AI_PROVIDER=compatible`、`AI_BASE_URL`、`AI_MODEL` 和服务需要的 `AI_API_KEY`。`AI_FALLBACK_MODEL` 用于同一服务过载时切换模型。
+确认差异后，用 `/parallel apply B` 应用方案 B，或用 `/parallel merge A B` 合并互不重叠的改动。放弃全部方案用 `/parallel discard`。
 
-单次提问用 `npm start -- "请计算 84 除以 4"`，也可以通过标准输入传入文本。回答写入标准输出，错误写入标准错误。每次提问默认 100 轮。在 `.env` 设置 `HARNESS_MAX_STEPS=100`，重启后生效。代码调用可传 `maxSteps`。一次模型回复可包含多次工具调用。交互模式到限后按 Y 保留消息和工具结果，再运行最多同样的轮数，按 N 停止。非交互模式到限时报错。
+**应用前请核对测试结果。** 未配置测试命令时，CYT 会标注未运行测试。写入按文件逐一审批，中断后可能保留部分修改。
 
-`HARNESS_MAX_STALE_STEPS=5` 表示首次结果后连续 4 轮只看到过去出现过的工具、参数及结果组合时暂停，可选择继续。设为 0 关闭。可选 `HARNESS_MAX_TOKENS` 和 `HARNESS_MAX_COST_CNY` 控制单次 Agent 运行的累计输入输出 Token 和估算人民币费用。费用依赖 `CYT_MODELS` 的每百万 Token 输入输出单价。各 Agent 独立计量，计入截断重试，续跑不重置，不含上下文摘要。用量在响应后获得，因此最后一次请求可能超出预算，达到预算后不再发起下一轮。输出截断时先提高 token 上限，再尝试续写。请求超限会尝试紧急压缩。429 和 529 触发退避重试，连续三次 529 时可切换备用模型。
+<details>
+<summary><strong>快照范围、测试权限、评分与合并</strong></summary>
 
-## 交互终端
+三个方案从同一份工作区快照出发，分别侧重最小改动、可维护性和性能。快照跳过项目隐藏项、链接和特殊文件，复制根目录已安装的 node_modules（保留依赖内链接），不自动安装缺失的依赖。模型可使用受限的文件工具。配置唯一预授权测试命令（如 `HARNESS_COMMANDS=[["node","--test"]]`）后，CYT 在各副本中运行测试。原有写后测试规则仍生效。项目脚本沿用命令权限，本机执行时可访问副本外的文件。没有配置时显示未运行测试，未运行的方案仍可选，执行失败的方案不可应用。
 
-在终端运行 `npm start`。输入 `/` 按命令名或中文用途检索，如 `/计算`。用 `↑ ↓` 选择、`Tab` 补全，`Esc` 收起。`/model `、`/todo ` 等命令后输入空格可以浏览子命令。选择带参数的命令后补全参数，再按 Enter 执行。
+`/parallel` 根据测试通过、文件数、用量和结果文件体积显示评分与推荐。评分用于辅助比较，无法判断业务正确性。`/parallel merge A B` 合并不重叠的逐行修改，在临时项目重新执行已配置测试，确认差异后写回。`/parallel discard` 丢弃整组。候选差异含修改前后全文、模型回答和可能的报错，按项目明文保存在 CYT_HOME 下的 parallel.json，应用或丢弃后删除。应用前检查原文和禁写规则，逐文件经过写入审批。中途拒绝、写入或测试失败可能保留部分修改。
 
-- 输入 `@` 选择工作区文件或进入子目录。选择只插入路径，目录列表与后续读取分别经过权限检查。`/read @` 可选择文件并在本地查看。
-- `Ctrl+R` 搜索会话历史，Enter 回填，Esc 返回原草稿。`Ctrl+J` 换行，`Ctrl+U` 清空，`Ctrl+A / E` 到行首或末尾。
-- `Ctrl+T` 或 `/tasks` 展开任务进度与队友，可用 PgUp、PgDn 翻页。主会话生成期间按 Enter 可提交补充要求。
-- `/help` 查看操作，`/exit` 或 `Ctrl+D` 退出。`CYT_REDUCED_MOTION=1` 关闭波形动画。
-
-模型回答会逐段显示，完成后渲染 Markdown 和代码高亮。工具执行时显示名称和相关路径，完成后留下状态。审批框默认拒绝，`Y` 允许一次，`N` 或 `Esc` 拒绝。定点编辑可查看增删行，长内容用 `PgUp` 和 `PgDn` 翻页。运行中按 `Esc` 或 `Ctrl+C` 可中断模型请求，已执行的工具操作仍然有效。
-
-状态栏显示当前模型、累计用量、缓存命中率和最近一次请求的消息字节数相对压缩触发线的比例。缓存命中率按有缓存统计的请求计算，用累计命中输入 Token 除以这些请求的累计输入 Token。每次回答下方列出本次命中和未命中数量。兼容接口默认请求流式用量，不支持 stream_options 的服务可设 HARNESS_STREAM_USAGE=0。状态栏只累计前台模型的用量，未提供用量时显示 `—`。不支持流式响应的服务可设置 `HARNESS_STREAM=0`。单次参数和管道模式保留纯文本输出。程序调用可用 `ask(input, { stream: true, onEvent })` 接收流式文本、工具状态、用量和运行通知。
+</details>
 
 ## 个人习惯与项目规则
+
+输入 `/dna`，就能看到哪些习惯跟着你走，哪些规则只在当前项目生效。图中「回答用中文，先给结论」跨项目生效。「禁止修改 vendor」和缓存排查经验只用于当前项目。
+
+![CYT DNA 终端截图，分区展示个人偏好、项目禁写规则和缓存经验](docs/images/dna.png)
+
+| 想记住什么 | 输入示例 |
+| --- | --- |
+| 个人偏好 | `/dna add 默认用简洁中文回答` |
+| 项目约定 | `/rules add project 每次修改代码后运行测试`，确认后用 `/rules save project` 保存 |
+| 失败经验 | `/lessons add 缓存 => 先检查系统提示的固定前缀` |
+| 可复用流程 | 出现流程建议后，用 `/workflow save release project 检查版本发布条件` 保存 |
+
+也可以直接说「以后都用中文回答」。看到候选规则后，用左右方向键选择保存范围，按 <kbd>Enter</kbd> 确认。
+
+<details>
+<summary><strong>CYT DNA、失败记忆与语义检索</strong></summary>
+
+`/dna` 按个人和项目分别展示偏好、规则、重复次数与可复用流程。用 `/dna add 默认用简洁中文回答` 直接保存个人习惯。用 `/dna show 编号` 查看来源，`/dna edit 编号 新内容` 修改，`/dna disable 编号` 停用，`/dna enable 编号` 启用，`/dna delete 编号` 删除。`/dna export` 和 `/dna import JSON` 沿用个人档案的迁移格式。
+
+`/lessons add 缓存 => 先检查系统提示的固定前缀` 保存项目经验。提问包含关键词时，CYT 会显示提醒并将经验作为参考追加到本轮消息。旧失败规则按词匹配。主会话内置工具失败后，`/lessons save 解决办法` 可把最近失败的工具名与解决办法关联，再次调用时终端会显示提醒。候选仅在内存中保存工具名。用 `/lessons` 查看记录，`/lessons search 缓存` 搜索。关闭自动记忆后停止自动提醒与候选记录，已加入历史的内容仍随会话保留。`/dna`、`/lessons` 和 `/parallel` 仅供普通模式使用。
+
+`/dna` 会从已有任务中找出反复出现的常见要求并显示冲突和偏好变化，用户确认后才生效。`/lessons` 关联同一任务后续成功记录并分析常见错误。`/lessons find 问题描述` 将问题和已启用的经验发送给所选模型进行语义检索，按模型用量计费。
+
+</details>
+
+<details>
+<summary><strong>规则管理、导入导出与写入限制</strong></summary>
 
 输入“以后都用中文回答”或“这个项目禁止修改 db 目录”后，终端会显示候选规则。用左右方向键选择仅本次、保存到项目、保存到个人或忽略，再按 Enter。候选只保存在当前进程中。确认后，规则会在后续请求中生效。已有对话仍可能包含原始要求。
 
@@ -81,54 +139,44 @@ npm start
 
 偏好和失败经验作为提示使用。明确的“禁止修改 db 目录”约束 `writeFile` 和 `editFile`，不约束外部脚本或 MCP 服务。确认“每次修改代码后运行测试”后，每次文件工具写入成功都会触发 `executeCommand`。须在 `HARNESS_COMMANDS` 中授权唯一的测试命令，如 `[["node","--test"]]`。测试失败时报告错误，写入仍然保留。重复纠正率统计同一作用域中去除空格和常用标点后重复的已记录要求，不能衡量语义相近的纠正或任务质量。
 
-## CYT DNA、失败记忆和平行世界
+</details>
 
-示例中的中文回答偏好适用于所有项目，禁止修改 `vendor` 和缓存排查经验只在当前工作区生效。下方的小墨是用 `/buddy on` 和 `/buddy name 小墨` 开启并命名的终端伙伴。
-
-![CYT DNA 终端截图，分区展示个人偏好、项目禁写规则和缓存经验](docs/images/dna.png)
-
-`/dna` 按个人和项目分别展示偏好、规则、重复次数与可复用流程。用 `/dna add 默认用简洁中文回答` 直接保存个人习惯。用 `/dna show 编号` 查看来源，`/dna edit 编号 新内容` 修改，`/dna disable 编号` 停用，`/dna enable 编号` 启用，`/dna delete 编号` 删除。`/dna export` 和 `/dna import JSON` 沿用个人档案的迁移格式。
-
-`/lessons add 缓存 => 先检查系统提示的固定前缀` 保存项目经验。提问包含关键词时，CYT 会显示提醒并将经验作为参考追加到本轮消息。旧失败规则按词匹配。主会话内置工具失败后，`/lessons save 解决办法` 可把最近失败的工具名与解决办法关联，再次调用时终端会显示提醒。候选仅在内存中保存工具名。用 `/lessons` 查看记录，`/lessons search 缓存` 搜索。关闭自动记忆后停止自动提醒与候选记录，已加入历史的内容仍随会话保留。三个新命令仅供普通模式使用。
-
-`/dna` 会从已有任务中找出反复出现的常见要求并显示冲突和偏好变化，用户确认后才生效。`/lessons` 关联同一任务后续成功记录并分析常见错误。`/lessons find 问题描述` 将问题和已启用的经验发送给所选模型进行语义检索，按模型用量计费。
-
-在交互终端尝试以下命令。每次运行会并发请求三个独立模型会话，预算和费用分别计算。
-
-```text
-/parallel run 优化缓存命中率
-/parallel diff B
-/parallel apply B
-```
-
-三个方案从同一份工作区快照出发，分别侧重最小改动、可维护性和性能。快照跳过项目隐藏项、链接和特殊文件，复制根目录已安装的 node_modules（保留依赖内链接），不自动安装缺失的依赖。模型可使用受限的文件工具。配置唯一预授权测试命令（如 `HARNESS_COMMANDS=[["node","--test"]]`）后，CYT 在各副本中运行测试。原有写后测试规则仍生效。项目脚本沿用命令权限，本机执行时可访问副本外的文件。没有配置时显示未运行测试，未运行的方案仍可选，执行失败的方案不可应用。
-
-`/parallel` 根据测试通过、文件数、用量和结果文件体积显示评分与推荐。评分用于辅助比较，无法判断业务正确性。`/parallel merge A B` 合并不重叠的逐行修改，在临时项目重新执行已配置测试，确认差异后写回。`/parallel discard` 丢弃整组。候选差异含修改前后全文、模型回答和可能的报错，按项目明文保存在 CYT_HOME 下的 parallel.json，应用或丢弃后删除。应用前检查原文和禁写规则，逐文件经过写入审批。中途拒绝、写入或测试失败可能保留部分修改。
-
-## 可复用流程
+<details>
+<summary><strong>可复用流程</strong></summary>
 
 主 Agent 成功结束且有至少两次符合条件的工具调用时，会提议保存流程。`/workflow` 可查看工具顺序和说明。`/workflow save release project 检查版本发布条件` 保存后可用 `/release 本次目标` 调用，`/workflow ignore` 放弃候选。保存时可将 `project` 改为 `personal`。流程只保留通用步骤，参数由模型根据本次目标决定，所有工具继续经过权限检查。工作区已有同名技能优先。
 
-## 模型选择
+</details>
 
-`/model` 查看已配置别名，`/model auto` 按关键词选择模型。分类、摘要和翻译倾向 `economy`，设计、推理和审查倾向 `quality`。“继续”“按这个”等无新分类的追问会沿用上一次成功的 quality 或 economy 路由。缺少对应配置时使用默认模型，同类连续两次失败后尝试其他已配置模型。可用 `/model economy`、`/model quality` 或 `/model custom 别名` 固定选择。`CYT_MODE` 和 `CYT_MODEL` 指定启动模式和自定义别名。
+## 使用手册
 
-`CYT_MODELS` 接受 JSON。例如下面配置本机服务和一个兼容地址。`keyEnv` 指向密钥环境变量。`input` 和 `output` 是每百万输入和输出 token 的人民币单价，需根据服务商价格填写。可选 `cachedInput` 指定每百万缓存命中输入 Token 的人民币单价。缺少缓存单价或命中数据时按普通输入单价估算。预算和统计都计入主请求的截断重试，缺少输入或输出价格时显示未计价。项目的 `usage.jsonl` 按请求保存模型、系统指令与工具定义的哈希、压缩标记和用量。`/stats` 按模型别名和任务类别汇总，缺失缓存统计显示 —，真实零命中显示 0.0%。
+[交互终端](#交互终端) · [任务回顾](#运行中补充要求与回顾任务) · [模型选择](#模型选择) · [权限与工具](#权限与工具) · [恢复与项目数据](#恢复与项目数据) · [开发与发布](#开发与发布)
 
-```json
-{
-  "private": {"model":"local-model","baseURL":"http://127.0.0.1:11434/v1"},
-  "quality": {"model":"review-model","baseURL":"https://example.org/v1","keyEnv":"REVIEW_API_KEY"}
-}
-```
+### 交互终端
 
-`/model private` 和含“敏感”“仅本地”“隐私”“私密”的请求使用独立会话，只允许回环地址，禁止重定向和远程备用模型，关闭自动记忆、团队、MCP 和命令工具。没有本地配置会报错。关键词识别无法判定所有敏感内容。普通模式下切换服务会向所选服务发送同一会话的历史。隐私模式仅限制本次请求，之前启动的后台工作仍会继续。
+<details>
+<summary><strong>输入、快捷键、审批与中断</strong></summary>
 
-## 检查点
+在终端运行 `npm start`。输入 `/` 按命令名或中文用途检索，如 `/计算`。用 `↑ ↓` 选择、`Tab` 补全，`Esc` 收起。`/model `、`/todo ` 等命令后输入空格可以浏览子命令。选择带参数的命令后补全参数，再按 Enter 执行。
 
-`/checkpoint before` 保存会话、待办和任务编号，随后在当前进程中跟踪主工作区的文件写入和编辑。`/checkpoint show before` 查看关联文件。`/resume before` 仅恢复会话，`/checkpoint restore before` 需要确认后才恢复文件，检查点之后新建的文件会被删除。发现外部改动时停止。文件逐项恢复，不提供跨文件事务，外部命令、子任务、工作树及远程操作不在恢复范围内。`Esc` 可中断当前请求，随后输入新的指令接管任务。
+- 输入 `@` 选择工作区文件或进入子目录。选择只插入路径，目录列表与后续读取分别经过权限检查。`/read @` 可选择文件并在本地查看。
+- `Ctrl+R` 搜索会话历史，Enter 回填，Esc 返回原草稿。`Ctrl+J` 换行，`Ctrl+U` 清空，`Ctrl+A / E` 到行首或末尾。
+- `Ctrl+T` 或 `/tasks` 展开任务进度与队友，可用 PgUp、PgDn 翻页。主会话生成期间按 Enter 可提交补充要求。
+- `/help` 查看操作，`/exit` 或 `Ctrl+D` 退出。`CYT_REDUCED_MOTION=1` 关闭波形动画。
 
-## 本地命令
+模型回答会逐段显示，完成后渲染 Markdown 和代码高亮。工具执行时显示名称和相关路径，完成后留下状态。审批框默认拒绝，`Y` 允许一次，`N` 或 `Esc` 拒绝。定点编辑可查看增删行，长内容用 `PgUp` 和 `PgDn` 翻页。运行中按 `Esc` 或 `Ctrl+C` 可中断模型请求，已执行的工具操作仍然有效。
+
+</details>
+
+<details>
+<summary><strong>状态栏、缓存命中率与流式输出</strong></summary>
+
+状态栏显示当前模型、累计用量、缓存命中率和最近一次请求的消息字节数相对压缩触发线的比例。缓存命中率按有缓存统计的请求计算，用累计命中输入 Token 除以这些请求的累计输入 Token。每次回答下方列出本次命中和未命中数量。兼容接口默认请求流式用量，不支持 `stream_options` 的服务可设 `HARNESS_STREAM_USAGE=0`。状态栏只累计前台模型的用量，未提供用量时显示 `—`。不支持流式响应的服务可设置 `HARNESS_STREAM=0`。单次参数和管道模式保留纯文本输出。程序调用可用 `ask(input, { stream: true, onEvent })` 接收流式文本、工具状态、用量和运行通知。
+
+</details>
+
+<details>
+<summary><strong>本地命令</strong></summary>
 
 | 命令 | 用途 |
 | --- | --- |
@@ -147,11 +195,121 @@ npm start
 | `/agent 任务说明` | 调用模型执行一次独立委派，只返回结论 |
 | `/exit` | 退出交互模式并关闭运行时 |
 
-## 权限与工具
+</details>
+
+### 运行中补充要求与回顾任务
+
+在交互终端按 <kbd>Ctrl+L</kbd> 打开时间轴。用左右键切换任务，上下键选择步骤。
+
+| 按键 | 操作 | 对文件的影响 |
+| --- | --- | --- |
+| <kbd>v</kbd> | 回放已记录的事件 | 保留当前文件 |
+| <kbd>b</kbd> | 从 ◆ 标记处接续对话和待办 | 保留当前文件 |
+| <kbd>r</kbd> | 回退已记录的文件改动 | 核对文件内容后逐项恢复 |
+
+回退只覆盖主工作区内已记录的文件工具操作。外部命令和独立工作区的改动需要另行核对。跨文件恢复可能只完成一部分。
+
+<details>
+<summary><strong>随时插嘴、任务时间轴与 AI 黑匣子</strong></summary>
+
+普通文本任务运行期间，在输入框写下补充要求并按 Enter。CYT 请求取消当前模型调用与支持取消的工具，带着待核对操作重新规划。Ctrl+P 暂停或继续。已完成的操作保留，无取消能力的外部进程可能继续执行。需要停止时按 Esc，尚未接收的文字会回到输入框。审批时先处理授权，命令与切换私密模式的请求请单独提交。
+
+**`/timeline`**　按时间列出自动保存的任务。用 `/timeline run-编号` 展开事件，复制其中的 `/timeline run-编号 步骤号` 在交互会话中从完整工具轮接续。恢复对应对话和待办，保留磁盘现状。按 Ctrl+L 打开时间轴，左右选任务、上下选步骤、v 回放、b 接续、r 回退文件。`/timeline rewind run-编号 步骤号` 会核对原文，`/timeline compare 编号A 编号B` 比较两次任务的文件结果。压缩后的旧步骤可能只有事件摘要。
+
+**`/blackbox`**　查最近任务的模型请求、工具状态、写入、补充要求、耗时与用量。可加 run-编号。`/blackbox replay run-编号 1 4` 从第一个事件开始四倍速播放，包含工具参数与回执，Esc 停止。`/blackbox retry run-编号 [工具轮步骤]` 经确认后从该轮重新规划。
+
+以上历史视图只读取当前项目、模式与工具权限对应的主会话自动进度。新记录包含文件工具在主工作区生成的逐次文本差异，可能包含旧代码。外部命令改动和独立工作区不计入。清理自动进度会移除相应历史。旧版进度没有详细事件与差异。
+
+</details>
+
+<details>
+<summary><strong>每日开工简报、文件回忆与 ASCII 终端伙伴</strong></summary>
+
+**`/brief`**　按本地日期汇总昨天完成的请求和改动文件，列出最近任务及当时待办。启动显示简版与 Git 状态，CYT_GIT_BRIEF=0 关闭启动时的 Git 查询。完整简报通过 git 和 gh 读取近期提交与当前提交的 GitHub Actions，并提示优先事项。遵循命令权限，gh 需已登录。
+
+**`/echo src/cli.ts`**　查看该文件关联的历史任务、共同修改文件及恢复入口。在仓库中还会读取 Git 提交说明，按导入名列出潜在受影响文件。省略路径可列出文件和出现次数。
+
+**`/buddy on`**　开启随思考、工具、审批、完成和报错变化的 ASCII 伙伴。默认关闭，`/buddy off` 关闭，跨项目记住设置。`/buddy name 小米` 改名，`/buddy style cat|bot|owl` 切换外观，`/buddy pet` 摸头。普通主会话完成任务后升级，CYT_REDUCED_MOTION=1 关闭动画。
+
+</details>
+
+<details>
+<summary><strong>工作胶囊的预览、接续与文件合并</strong></summary>
+
+用 `/pack 登录重构` 将最近请求的目标、补充要求、结论、待核对操作、验证记录和文件差异写入工作区的 `登录重构.cyt`。仅新建文件。包含已保留的用户与助手纯文本对话、待办、文件修改前后全文。工具原始输出不打包。常见凭据格式会触发拒绝，但检测无法识别所有敏感内容，分享前请检查明文文件。
+
+在目标项目中放入胶囊，用 `/unpack 登录重构` 预览。在交互终端用 `/unpack 登录重构 --continue` 将内容作为参考加入对话，下一次提问会将其发送给当前模型。`--continue` 保留文件与待办。`/unpack 登录重构 --apply` 经确认后合并文件、恢复待办并带入历史参考。行级冲突在写入前阻止应用，执行中出错可能已写入部分文件。私密模式禁用打包与接续。已导出的文件由用户管理，清理自动进度时保留。
+
+</details>
+
+### 模型选择
+
+默认使用 DeepSeek 官方接口。`AI_MODEL` 指定模型，`AI_FALLBACK_MODEL` 指定同一服务过载时的备用模型。用 `/model` 查看可选模型，`/stats` 查看用量和费用。
+
+普通模式下切换服务会把同一会话的历史发送给新服务。`/model private` 需要事先配置本地模型。
+
+<details>
+<summary><strong>自动路由、模型别名、价格与私密模式</strong></summary>
+
+`/model` 查看已配置别名，`/model auto` 按关键词选择模型。分类、摘要和翻译倾向 `economy`，设计、推理和审查倾向 `quality`。“继续”“按这个”等无新分类的追问会沿用上一次成功的 quality 或 economy 路由。缺少对应配置时使用默认模型，同类连续两次失败后尝试其他已配置模型。可用 `/model economy`、`/model quality` 或 `/model custom 别名` 固定选择。`CYT_MODE` 和 `CYT_MODEL` 指定启动模式和自定义别名。
+
+`CYT_MODELS` 接受 JSON。例如下面配置本机服务和一个兼容地址。`keyEnv` 指向密钥环境变量。`input` 和 `output` 是每百万输入和输出 token 的人民币单价，需根据服务商价格填写。可选 `cachedInput` 指定每百万缓存命中输入 Token 的人民币单价。缺少缓存单价或命中数据时按普通输入单价估算。预算和统计都计入主请求的截断重试，缺少输入或输出价格时显示未计价。项目的 `usage.jsonl` 按请求保存模型、系统指令与工具定义的哈希、压缩标记和用量。`/stats` 按模型别名和任务类别汇总，缺失缓存统计显示 —，真实零命中显示 0.0%。
+
+```json
+{
+  "private": {"model":"local-model","baseURL":"http://127.0.0.1:11434/v1"},
+  "quality": {"model":"review-model","baseURL":"https://example.org/v1","keyEnv":"REVIEW_API_KEY"}
+}
+```
+
+`/model private` 和含“敏感”“仅本地”“隐私”“私密”的请求使用独立会话，只允许回环地址，禁止重定向和远程备用模型，关闭自动记忆、团队、MCP 和命令工具。没有本地配置会报错。关键词识别无法判定所有敏感内容。普通模式下切换服务会向所选服务发送同一会话的历史。隐私模式仅限制本次请求，之前启动的后台工作仍会继续。
+
+</details>
+
+<details>
+<summary><strong>单次提问、轮数、预算与重试</strong></summary>
+
+单次提问用 `npm start -- "请计算 84 除以 4"`，也可以通过标准输入传入文本。回答写入标准输出，错误写入标准错误。
+
+每次提问默认 100 轮。在 `.env` 设置 `HARNESS_MAX_STEPS=100`，重启后生效。代码调用可传 `maxSteps`。一次模型回复可包含多次工具调用。交互模式到限后按 Y 保留消息和工具结果，再运行最多同样的轮数，按 N 停止。非交互模式到限时报错。
+
+`HARNESS_MAX_STALE_STEPS=5` 表示首次结果后连续 4 轮只看到过去出现过的工具、参数及结果组合时暂停，可选择继续。设为 0 关闭。
+
+可选 `HARNESS_MAX_TOKENS` 和 `HARNESS_MAX_COST_CNY` 控制单次 Agent 运行的累计输入输出 Token 和估算人民币费用。费用依赖 `CYT_MODELS` 的每百万 Token 输入输出单价。各 Agent 独立计量，计入截断重试，续跑不重置，不含上下文摘要。用量在响应后获得，因此最后一次请求可能超出预算，达到预算后不再发起下一轮。输出截断时先提高 token 上限，再尝试续写。请求超限会尝试紧急压缩。429 和 529 触发退避重试，连续三次 529 时可切换备用模型。
+
+</details>
+
+### 权限与工具
 
 `HARNESS_WORKSPACE` 指定已有工作区。文件工具拒绝绝对路径、上级目录、隐藏项和链接。`editFile` 要求原文唯一匹配，`glob` 支持相对模式。
 
-### 操作 Mac 应用
+本机执行的命令拥有当前用户的权限，可以访问工作区外的文件。用 `/permissions` 检查当前策略。微信草稿只填写输入框，发送需要手动完成。
+
+<details>
+<summary><strong>命令权限、审批、Docker 与工具钩子</strong></summary>
+
+`/exec`、模型工具 `executeCommand` 和后台工具 `backgroundRun` 都通过权限 Hook 检查。运行 `/permissions` 查看命令策略。用 `HARNESS_COMMAND_MODE` 设置启动模式。已设置 `HARNESS_COMMANDS` 且未指定模式的项目继续使用 strict，其他项目默认使用 auto。
+
+| 模式 | 行为 |
+|---|---|
+| `auto` | 自动运行 Node 版本查询，macOS 和 Linux 还支持工作区内的 `ls`、`pwd` 及常用 `git status` 参数。其他命令需要预授权或交互确认。 |
+| `strict` | 命令和每个参数都要匹配白名单，默认仅有 `node --version`。 |
+| `trusted` | 在 auto 基础上，自动运行工作区内的单个 Node 或 Python 脚本，以及常用测试、构建、lint 和类型检查。只在信任项目代码时使用。 |
+
+例如 `HARNESS_COMMANDS=[["node","--version"],["node","--check","demo.js"]]` 在 strict 下替换白名单，在 auto 和 trusted 下提供预授权。审批界面按 Y 允许一次、N 拒绝。显示 A 时，按 A 可授权同一工作区和执行者在本次会话中通过同一工具重复运行相同命令与参数。授权按命令匹配，脚本内容可能改变。切换模式或重启清空会话授权。无交互终端时需要审批的命令会报错。工具禁用和强制询问仍然有效。
+
+命令使用工作区作为当前目录，普通命令只继承 PATH 和 SystemRoot。简报的固定 gh run list 查询还会使用本机 HOME 和 GH_CONFIG_DIR 定位已登录配置。本机进程拥有当前用户权限，能访问工作区外的文件。`/exec` 不自动解释管道、重定向或变量。需要 Shell 时显式传入脚本，例如 `/exec sh -c "pwd && ls"`。前台异步执行，可按 Esc 中断，默认超时 60 秒。`HARNESS_COMMAND_TIMEOUT_MS` 以毫秒为单位，设为 0 可关闭超时。代码调用 `runCommand` 或 `dispatchTool` 执行前台命令时请使用 `await`。
+
+在 auto 或 trusted 下，设置 `HARNESS_BUILD_IMAGE` 为本地已有的可信 Linux 镜像，可将 `node --test` 和 npm、pnpm、yarn、bun 的 `test`、`run test`、`run build`、`run lint`、`run typecheck` 放进断网 Docker 容器。镜像需提供 sh、cp 和构建工具。容器以只读方式挂载整个工作区（含隐藏文件），复制到临时目录运行，退出后丢弃构建产物。配置后容器启动失败会报错。未配置时 auto 对未预授权的构建请求本机执行确认。
+
+`HARNESS_ALLOWED_TOOLS` 使用逗号分隔工具名，留空拒绝全部，未设置时允许可用工具。交互模式默认对模型的覆盖写入、定点编辑、工作树操作和连接 MCP 请求确认。直接输入 `/overwrite` 表示明确覆盖。`HARNESS_ASK_TOOLS` 覆盖默认确认规则，填入每次都需要确认的工具名，留空关闭额外询问。命令权限策略仍生效。
+
+每个工具由 `buildTool()` 创建，`getAllBaseTools()` 汇总内置工具，`dispatchTool()` 统一执行。`registerHook` 支持 `userPromptSubmit`、`beforeToolUse`、`postToolUse`、`stop`，按注册顺序执行，支持异步返回。返回 `true` 放行，拒绝或异常中止流程。执行后钩子无法撤销已完成的操作。`permission` 可按参数返回 `allow`、`deny` 或 `ask`，`approve` 处理询问。白名单拒绝优先。
+
+</details>
+
+<details>
+<summary><strong>操作 Mac 应用、监听微信与填写草稿</strong></summary>
 
 在装有 Swift 的 macOS 上，运行 `npm start` 后输入 `/desktop status`。如果缺少 Swift，可安装 Xcode Command Line Tools。查看窗口和操作控件需要在「系统设置 → 隐私与安全性 → 辅助功能」中允许启动 CYT 的终端，重新启动后复查 `accessibility`。
 
@@ -178,7 +336,10 @@ npm start
 
 首次操作应用时，按 Y 允许一次，按 A 始终允许，按 N 或 Esc 拒绝。始终允许在本项目中跨会话生效，按请求中的应用名或 Bundle ID 精确匹配，涵盖打开、查看、点击和替换文字。列出运行应用需要单独授权。用 `/permissions desktop` 查看授权，`/permissions reset-desktop` 清除当前项目的桌面授权。显式将 desktopControl 加入 HARNESS_ASK_TOOLS 时仍逐次询问。私密模式禁用桌面工具。模型调用时，应用列表、窗口标题和控件标签可能发送至当前模型。输入的命令会进入会话记录，请勿填写密码。工具跳过系统标记的安全输入框，支持的控件取决于应用提供的辅助功能信息。界面变化后请重新查看。点击仅代表系统接受了操作，实际结果以更新后的界面为准。
 
-### 联网与文件搜索
+</details>
+
+<details>
+<summary><strong>联网与文件搜索</strong></summary>
 
 普通会话中，模型可按需使用 `webSearch`、`webFetch`、`httpRequest`，默认在请求前显示审批。直接输入查询命令可执行读取。通过 `HARNESS_ASK_TOOLS` 自定义强制询问列表时，请包含希望逐次确认的工具。POST、PUT、PATCH、DELETE 始终需要单次确认。私密模式禁用三个联网工具。搜索词会发送给 Bing 的 RSS 接口，无需单独配置密钥。
 
@@ -186,27 +347,25 @@ npm start
 
 `searchFiles` 在私密模式也可用。默认忽略大小写，按字面匹配 UTF-8 文件，跳过隐藏项、符号链接、二进制文件和 node_modules。模型可选用 `caseSensitive` 和相对路径 `pattern`。显式给出模式时也会搜索匹配的依赖文件。
 
-### 命令权限
+</details>
 
-`/exec`、模型工具 `executeCommand` 和后台工具 `backgroundRun` 都通过权限 Hook 检查。运行 `/permissions` 查看命令策略。用 `HARNESS_COMMAND_MODE` 设置启动模式。已设置 `HARNESS_COMMANDS` 且未指定模式的项目继续使用 strict，其他项目默认使用 auto。
+### 恢复与项目数据
 
-| 模式 | 行为 |
-|---|---|
-| `auto` | 自动运行 Node 版本查询，macOS 和 Linux 还支持工作区内的 `ls`、`pwd` 及常用 `git status` 参数。其他命令需要预授权或交互确认。 |
-| `strict` | 命令和每个参数都要匹配白名单，默认仅有 `node --version`。 |
-| `trusted` | 在 auto 基础上，自动运行工作区内的单个 Node 或 Python 脚本，以及常用测试、构建、lint 和类型检查。只在信任项目代码时使用。 |
+用 `/resume auto` 接着上次的对话继续。用 `/data` 查看本地存储位置和用量。档案、任务记录和工作胶囊以明文保存，分享前请检查内容。
 
-例如 `HARNESS_COMMANDS=[["node","--version"],["node","--check","demo.js"]]` 在 strict 下替换白名单，在 auto 和 trusted 下提供预授权。审批界面按 Y 允许一次、N 拒绝。显示 A 时，按 A 可授权同一工作区和执行者在本次会话中通过同一工具重复运行相同命令与参数。授权按命令匹配，脚本内容可能改变。切换模式或重启清空会话授权。无交互终端时需要审批的命令会报错。工具禁用和强制询问仍然有效。
+<details>
+<summary><strong>检查点、自动保存与数据清理</strong></summary>
 
-命令使用工作区作为当前目录，普通命令只继承 PATH 和 SystemRoot。简报的固定 gh run list 查询还会使用本机 HOME 和 GH_CONFIG_DIR 定位已登录配置。本机进程拥有当前用户权限，能访问工作区外的文件。`/exec` 不自动解释管道、重定向或变量。需要 Shell 时显式传入脚本，例如 `/exec sh -c "pwd && ls"`。前台异步执行，可按 Esc 中断，默认超时 60 秒。`HARNESS_COMMAND_TIMEOUT_MS` 以毫秒为单位，设为 0 可关闭超时。代码调用 `runCommand` 或 `dispatchTool` 执行前台命令时请使用 `await`。
+`/checkpoint before` 保存会话、待办和任务编号，随后在当前进程中跟踪主工作区的文件写入和编辑。`/checkpoint show before` 查看关联文件。`/resume before` 仅恢复会话，`/checkpoint restore before` 需要确认后才恢复文件，检查点之后新建的文件会被删除。发现外部改动时停止。文件逐项恢复，不提供跨文件事务，外部命令、子任务、工作树及远程操作不在恢复范围内。`Esc` 可中断当前请求，随后输入新的指令接管任务。
 
-在 auto 或 trusted 下，设置 `HARNESS_BUILD_IMAGE` 为本地已有的可信 Linux 镜像，可将 `node --test` 和 npm、pnpm、yarn、bun 的 `test`、`run test`、`run build`、`run lint`、`run typecheck` 放进断网 Docker 容器。镜像需提供 sh、cp 和构建工具。容器以只读方式挂载整个工作区（含隐藏文件），复制到临时目录运行，退出后丢弃构建产物。配置后容器启动失败会报错。未配置时 auto 对未预授权的构建请求本机执行确认。
+主会话默认在本地按提问保存进度，含对话、工具结果和待办。普通与私密进度分开，设置 `HARNESS_AUTOSAVE=0` 关闭。用 `/checkpoint show auto` 查看最近进度，交互模式输入 `/resume auto` 恢复对话，或直接运行 `cyt resume "继续完成待办"`。旧版已存在名为 auto 的手动检查点时，使用启动提示给出的 run- 编号恢复自动进度。自动进度列出 writeFile 和 editFile 的变更，外部命令产生的文件需另行核对。中断时未取得完整回执的操作会标注待核对，恢复对话本身不会重新执行。需要手动指定文件恢复点时，请在改动前创建检查点。
 
-`HARNESS_ALLOWED_TOOLS` 使用逗号分隔工具名，留空拒绝全部，未设置时允许可用工具。交互模式默认对模型的覆盖写入、定点编辑、工作树操作和连接 MCP 请求确认。直接输入 `/overwrite` 表示明确覆盖。`HARNESS_ASK_TOOLS` 覆盖默认确认规则，填入每次都需要确认的工具名，留空关闭额外询问。命令权限策略仍生效。
+`/data` 显示当前项目的存储位置和用量。`/data retain 30` 在后续启动时清理超过 30 天的自动进度和长输出，0 表示长期保留。清除长输出后，历史中的相应编号无法取回。用 `/data clear auto` 预览范围，在末尾加 `--confirm` 永久删除。还支持 manual、memory 和 results。私密模式只管理该模式下的检查点。
 
-每个工具由 `buildTool()` 创建，`getAllBaseTools()` 汇总内置工具，`dispatchTool()` 统一执行。`registerHook` 支持 `userPromptSubmit`、`beforeToolUse`、`postToolUse`、`stop`，按注册顺序执行，支持异步返回。返回 `true` 放行，拒绝或异常中止流程。执行后钩子无法撤销已完成的操作。`permission` 可按参数返回 `allow`、`deny` 或 `ask`，`approve` 处理询问。白名单拒绝优先。
+</details>
 
-## 会话、技能和记忆
+<details>
+<summary><strong>会话、技能、上下文压缩与记忆</strong></summary>
 
 在 `skills/<技能名>/SKILL.md` 使用两行 `---` 包围的 YAML 头，填写与目录名一致的 `name` 及 `description`。目录名使用小写字母、数字和连字符。每轮刷新技能目录和可用工具，按需加载正文。提示片段来自 [.harness/prompts.yaml](.harness/prompts.yaml)，可用 `HARNESS_PROMPT_FILE` 指定其他配置。缓存仅存静态片段，动态内容在运行时组装。工具定义、技能目录和 MCP 服务按名称排序。每次用户提问召回一次记忆，变化的召回结果、待办提醒和运行通知追加到消息尾部，随会话进入检查点。技能正文在本次提问结束时替换为按需加载标记。
 
@@ -216,7 +375,19 @@ npm start
 - `.harness-memory/` 保存索引和原文。自动召回按标题关键词和偏好排序，最多传入 20 条索引和一条相关正文的前 1024 个字符。明确的长期偏好需确认后保存，每 10 次提问整理一次旧偏好记忆。`HARNESS_AUTO_MEMORY=0` 关闭自动召回和偏好处理。`HARNESS_ARCHIVE_MEMORY=0` 单独关闭压缩时的工具记录归档。
 - 工具输出和召回内容会发送给配置的模型。记忆和状态文件保存在本地，使用明文存储。一次性子 Agent 使用独立会话，无记忆工具和再次委派权限。
 
-## 持续运行
+</details>
+
+## 开发与发布
+
+| 命令 | 用途 |
+| --- | --- |
+| `npm run build` | 编译 TypeScript |
+| `npm test` | 编译并运行测试，每条用例独立计时 60 秒 |
+| `npm run check:secrets` | 检查常见密钥格式 |
+| `npm run verify:package` | 生成安装包和校验和，验证独立安装 |
+
+<details>
+<summary><strong>持续运行、任务协作与 MCP</strong></summary>
 
 交互命令行自动创建 `Runtime`。程序调用时可显式共享同一个实例和会话，使用结束后关闭。工作区或工具白名单变化时需要独立会话。
 
@@ -239,37 +410,24 @@ try {
 - `backgroundRun` 异步运行允许的命令，`backgroundStatus` 查询完整输出。`cronCreate`、`cronList` 和 `cronDelete` 管理本机时区五段 cron 提醒。`persistent=true` 可跨重启保存，错过多次时合并为一次通知。交互模式空闲时显示通知并加入会话，模型运行中在下一轮读取。单次调用退出时关闭队友、后台进程和连接。
 - `HARNESS_MCP_SERVERS` 接受 JSON，如 `{"math":{"command":"node","args":["test-support/mcp-server.mjs"]}}`，也可用 `{"service":{"url":"https://example.org/mcp"}}` 配置 Streamable HTTP。只配置可信服务，stdio 会启动指定程序。调用 `mcpConnect` 后下一轮可使用 `mcp__math__square` 等工具。设置白名单时连接工具和远程工具都需要授权。
 
+</details>
+
+<details>
+<summary><strong>测试与真实模型验收</strong></summary>
+
 `npm test` 编译并运行测试，每条用例独立计时 60 秒。新增测试从 `test-support/case.mjs` 导入 `test`，同一文件中的用例各自拥有完整的执行时间。模型协议使用本地响应样本，命令、临时 Git 仓库、SQLite 和 stdio MCP 服务实际运行。
-
-## 运行中补充要求与回顾任务
-
-普通文本任务运行期间，在输入框写下补充要求并按 Enter。CYT 请求取消当前模型调用与支持取消的工具，带着待核对操作重新规划。Ctrl+P 暂停或继续。已完成的操作保留，无取消能力的外部进程可能继续执行。需要停止时按 Esc，尚未接收的文字会回到输入框。审批时先处理授权，命令与切换私密模式的请求请单独提交。
-
-| 入口 | 用法 |
-| --- | --- |
-| `/timeline` | 按时间列出自动保存的任务。用 `/timeline run-编号` 展开事件，复制其中的 `/timeline run-编号 步骤号` 在交互会话中从完整工具轮接续。恢复对应对话和待办，保留磁盘现状。按 Ctrl+L 打开时间轴，左右选任务、上下选步骤、v 回放、b 接续、r 回退文件。`/timeline rewind run-编号 步骤号` 会核对原文，`/timeline compare 编号A 编号B` 比较两次任务的文件结果。压缩后的旧步骤可能只有事件摘要。 |
-| `/blackbox` | 查最近任务的模型请求、工具状态、写入、补充要求、耗时与用量。可加 run-编号。`/blackbox replay run-编号 1 4` 从第一个事件开始四倍速播放，包含工具参数与回执，Esc 停止。`/blackbox retry run-编号 [工具轮步骤]` 经确认后从该轮重新规划。 |
-| `/brief` | 按本地日期汇总昨天完成的请求和改动文件，列出最近任务及当时待办。启动显示简版与 Git 状态，CYT_GIT_BRIEF=0 关闭启动时的 Git 查询。完整简报通过 git 和 gh 读取近期提交与当前提交的 GitHub Actions，并提示优先事项。遵循命令权限，gh 需已登录。 |
-| `/echo src/cli.ts` | 查看该文件关联的历史任务、共同修改文件及恢复入口。在仓库中还会读取 Git 提交说明，按导入名列出潜在受影响文件。省略路径可列出文件和出现次数。 |
-| `/lessons` | 查看失败经验，用 `/lessons save 解决办法` 记录最近失败工具的处理方法。 |
-| `/buddy on` | 开启随思考、工具、审批、完成和报错变化的 ASCII 伙伴。默认关闭，`/buddy off` 关闭，跨项目记住设置。`/buddy name 小米` 改名，`/buddy style cat|bot|owl` 切换外观，`/buddy pet` 摸头。普通主会话完成任务后升级，CYT_REDUCED_MOTION=1 关闭动画。 |
-
-以上历史视图只读取当前项目、模式与工具权限对应的主会话自动进度。新记录包含文件工具在主工作区生成的逐次文本差异，可能包含旧代码。外部命令改动和独立工作区不计入。清理自动进度会移除相应历史。旧版进度没有详细事件与差异。
-
-用 `/pack 登录重构` 将最近请求的目标、补充要求、结论、待核对操作、验证记录和文件差异写入工作区的 `登录重构.cyt`。仅新建文件。包含已保留的用户与助手纯文本对话、待办、文件修改前后全文。工具原始输出不打包。常见凭据格式会触发拒绝，但检测无法识别所有敏感内容，分享前请检查明文文件。
-
-在目标项目中放入胶囊，用 `/unpack 登录重构` 预览。在交互终端用 `/unpack 登录重构 --continue` 将内容作为参考加入对话，下一次提问会将其发送给当前模型。`--continue` 保留文件与待办。`/unpack 登录重构 --apply` 经确认后合并文件、恢复待办并带入历史参考。行级冲突在写入前阻止应用，执行中出错可能已写入部分文件。私密模式禁用打包与接续。已导出的文件由用户管理，清理自动进度时保留。
-
-## 恢复与项目数据
-
-主会话默认在本地按提问保存进度，含对话、工具结果和待办。普通与私密进度分开，设置 `HARNESS_AUTOSAVE=0` 关闭。用 `/checkpoint show auto` 查看最近进度，交互模式输入 `/resume auto` 恢复对话，或直接运行 `cyt resume "继续完成待办"`。旧版已存在名为 auto 的手动检查点时，使用启动提示给出的 run- 编号恢复自动进度。自动进度列出 writeFile 和 editFile 的变更，外部命令产生的文件需另行核对。中断时未取得完整回执的操作会标注待核对，恢复对话本身不会重新执行。需要文件回退时先创建手动检查点。
-
-`/data` 显示当前项目的存储位置和用量。`/data retain 30` 在后续启动时清理超过 30 天的自动进度和长输出，0 表示长期保留。清除长输出后，历史中的相应编号无法取回。用 `/data clear auto` 预览范围，在末尾加 `--confirm` 永久删除。还支持 manual、memory 和 results。私密模式只管理该模式下的检查点。
 
 `/stats` 汇总主请求、摘要、子任务和后台队友已返回的用量。常驻队友计入创建它的提问，后台回执到账后更新。预算按 Agent 单独控制。真实模型验收在构建后手动运行 `node --env-file-if-exists=.env scripts/evaluate.mjs`，会消耗所配置模型的额度。四个临时项目分别检查修复、重构、添加测试和跨进程续跑的文件结果。
 
-## 版本管理与内测发布
+</details>
+
+<details>
+<summary><strong>版本管理与内测发布</strong></summary>
 
 在功能分支上提交改动，使用 `feat:`、`fix:`、`test:` 等前缀。向 main 提交 PR 后，GitHub Actions 在 Ubuntu 和 macOS 的 Node.js 22、24 上执行密钥检查、构建、单元测试和独立安装验证。
 
-本地用 `npm run check:secrets` 检查常见密钥格式，用 `npm run verify:package` 生成并验证 `release/` 下的内测包和校验和。发布前更新 CHANGELOG.md，合并到 main 后在干净的 main 上执行 `npm version prerelease --preid=beta` 和 `git push origin main --follow-tags`。标签必须与包版本一致。标签工作流重新执行四组检查，通过后将已验证的 Ubuntu Node.js 24 安装包和校验和附到 GitHub Release。带预发布后缀的版本标记为 Pre-release。
+本地用 `npm run check:secrets` 检查常见密钥格式，用 `npm run verify:package` 生成并验证 `release/` 下的内测包和校验和。发布前更新 [CHANGELOG.md](CHANGELOG.md)，合并到 main 后在干净的 main 上执行 `npm version prerelease --preid=beta` 和 `git push origin main --follow-tags`。标签必须与包版本一致。标签工作流重新执行四组检查，通过后将已验证的 Ubuntu Node.js 24 安装包和校验和附到 GitHub Release。带预发布后缀的版本标记为 Pre-release。
+
+</details>
+
+[更新日志](CHANGELOG.md) · [回到快速开始 ↑](#源码启动)
