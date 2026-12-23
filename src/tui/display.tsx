@@ -94,6 +94,10 @@ export function detail(input: unknown) {
 }
 
 export function preview(request: PermissionRequest) {
+  if (request.name === 'restoreFiles' && Array.isArray(request.input) && request.input.every(v => typeof v === 'string')) {
+    return clean(request.input.join('\n')).split('\n');
+  }
+  if (request.name === 'merge' && typeof request.input === 'string') return clean(request.input).split('\n');
   const args = request.input as Record<string, unknown> | null;
   if (request.name === 'editFile' && typeof args?.oldText === 'string' && typeof args.newText === 'string') {
     return diffLines(args.oldText, args.newText).flatMap(part => {

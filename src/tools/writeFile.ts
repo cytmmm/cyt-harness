@@ -13,7 +13,7 @@ export const writeFile = buildTool({
   }),
   execute({ path, content, mode = 'create' }, { workspace, checkpoints, restoring }) {
     const target = workspacePath(path, workspace);
-    const before = (checkpoints?.tracking || restoring) && existsSync(target)
+    const before = (checkpoints?.tracking || checkpoints?.recording || restoring) && existsSync(target)
       ? new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(readFileSync(target)) : null;
     if (restoring) {
       if (before !== restoring.expected) throw new Error('文件已变更 · ' + path);

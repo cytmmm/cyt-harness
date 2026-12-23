@@ -1,20 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { readFileSync, existsSync } from 'node:fs';
 import { Profile, Router, dispatchTool } from '../dist/index.js';
-import { fixture, temporaryWorkspace, toolRequest } from '../test-support/fixture.mjs';
+import { fixture, toolRequest } from '../test-support/fixture.mjs';
 
-function setup(t) {
-  const workspace = temporaryWorkspace(t);
-  const home = temporaryWorkspace(t);
-  const env = { PATH: process.env.PATH, HOME: home, CYT_HOME: home, HARNESS_WORKSPACE: workspace };
-  const cli = (...args) => promisify(execFile)(process.execPath, [resolve('dist/cli.js'), ...args],
-    { env, cwd: workspace, timeout: 60000 }).then(result => result.stdout.trim());
-  return { cli, env, workspace, home };
-}
+import { setup } from '../test-support/cli.mjs';
 
 test('无密钥可读帮助、检查配置和初始化兼容服务，异常 URL 不覆盖原配置', async t => {
   const { cli, home } = setup(t);

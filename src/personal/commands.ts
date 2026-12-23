@@ -3,10 +3,25 @@ import type { ToolContext } from '../tools/buildTool.js';
 import { classify, type Profile, type Scope } from './profile.js';
 import type { Router } from './routing.js';
 import { commands } from '../tui/commands.js';
+import { lessons } from './lessons.js';
 
 const scope = z.enum(['personal', 'project']);
 export function personalCommand(line: string, profile: Profile, router: Router, ctx: ToolContext) {
   const [cmd, action, id, ...rest] = line.split(/\s+/);
+  if (cmd === '/dna' || cmd === '/lessons') {
+    const requireTool = (name: string) => {
+      if (ctx.allowedTools && !ctx.allowedTools.includes(name)) throw new Error('没有执行权限 · ' + name);
+    };
+    requireTool('memoryRead');
+    if (action && !['show', 'export', 'search'].includes(action)) requireTool('memoryWrite');
+    if (cmd === '/lessons') return lessons(profile, line.slice(cmd.length).trim());
+    if (!action) return profile.dna();
+    if (action === 'add') return profile.remember(line.replace(/^\/dna\s+add\s*/, ''), 'personal');
+    if (action === 'export') return profile.exportPersonal();
+    if (action === 'import') return profile.importPersonal(line.replace(/^\/dna\s+import\s*/, ''));
+    if (action === 'show') return JSON.stringify(profile.find(id ?? ''), null, 2);
+    return profile.change(id ?? '', action, rest.join(' '));
+  }
   if (cmd === '/model') {
     if (action) router.setMode(action, id);
     return ['当前模式 · ' + router.mode + (router.custom ? ' ' + router.custom : ''),

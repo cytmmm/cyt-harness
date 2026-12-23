@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import { buildTool } from './buildTool.js';
 import { commandSchema, processOptions, takeCommand } from './commandPolicy.js';
@@ -16,8 +17,14 @@ export const executeCommand = buildTool({
       throw new Error('HARNESS_COMMAND_TIMEOUT_MS 须为 0 至 2147483647 的整数，0 表示禁用超时');
     }
     try {
+      const options = processOptions(workspace);
+      if (program === 'gh' && args.length === 6 && args[0] === 'run' && args[1] === 'list' &&
+          args[2] === '--commit' && /^[a-f0-9]{40,64}$/.test(args[3]!) &&
+          args[4] === '--json' && args[5] === 'workflowName,status,conclusion,url') {
+        Object.assign(options.env, { HOME: homedir(), GH_CONFIG_DIR: process.env.GH_CONFIG_DIR, GH_PROMPT_DISABLED: '1' });
+      }
       const task = run(program, args, {
-        ...processOptions(workspace), encoding: 'utf8', timeout, signal: context.signal,
+        ...options, encoding: 'utf8', timeout, signal: context.signal,
       });
       task.child.stdin?.end();
       const { stdout, stderr } = await task;

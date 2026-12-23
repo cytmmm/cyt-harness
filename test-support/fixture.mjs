@@ -14,7 +14,7 @@ async function fixture(t, responses) {
     let body = '';
     for await (const chunk of req) body += chunk;
     requests.push({ url: req.url, ...JSON.parse(body) });
-    const message = responses[requests.length - 1];
+    const message = typeof responses === 'function' ? responses(requests.at(-1)) : responses[requests.length - 1];
     if (!message) {
       res.writeHead(400).end('Unexpected request');
       return;
