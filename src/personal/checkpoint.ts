@@ -1,3 +1,4 @@
+import { report, type Report } from '../agent/acceptance.js';
 import { applyChanges, revision } from './changes.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, lstatSync } from 'node:fs';
@@ -20,7 +21,7 @@ const snapshot = z.object({
   turns: z.int(), staleRounds: z.int(), taskId: z.uuid().optional(),
   todos: z.array(z.object({ content: z.string(), status: z.enum(['pending','in_progress','completed']), activeForm: z.string().optional() })),
   progress: z.object({
-    goal: z.string(), done: z.boolean(), changed: z.array(z.string()), pending: z.array(z.string()),
+    delivery: report.optional(), goal: z.string(), done: z.boolean(), changed: z.array(z.string()), pending: z.array(z.string()),
     revisions: z.array(revision).default([]), parent: z.string().optional(),
     log: z.array(event).default([]), patches: z.array(z.string()).default([]),
     runId: z.uuid().optional(), status: z.enum(['失败', '中断']).optional(),
@@ -55,6 +56,18 @@ export class Checkpoints {
 
   note(label: string, details?: string, boundary?: number, payload?: string, list?: z.infer<typeof todos>) {
     this.progress?.log.push({ at: new Date().toISOString(), label, details, boundary, payload, todos: list && structuredClone(list), revision: this.progress.revisions.length });
+  }
+
+  inherit(revisions: z.infer<typeof revision>[]) {
+    if (!this.progress) return;
+    this.progress.revisions = structuredClone(revisions);
+    this.progress.changed = [...new Set(revisions.map(r => r.path))];
+    this.progress.patches = revisions.map(r => createTwoFilesPatch(r.before === null ? '/dev/null' : r.path,
+      r.after === null ? '/dev/null' : r.path, r.before ?? '', r.after ?? ''));
+  }
+
+  delivery(value: Report) {
+    if (this.progress) this.progress.delivery = value;
   }
 
   steer(text: string) {
@@ -97,6 +110,7 @@ export class Checkpoints {
 
   ended(id: string, tool: string, ok: boolean, output?: unknown) {
     this.note(ok ? '返回' : '工具失败', this.pending.get(id) ?? tool, undefined, JSON.stringify(output, (_, v) => v instanceof Error ? v.message : v));
+    if (ok) this.pending.delete(id);
   }
 
   interrupted() {
@@ -233,6 +247,9 @@ export class Checkpoints {
       data.files.map(({ path, before, after }) => ({ path, before: after, after: before })),
       { ...ctx, workspace: this.profile.root, checkpoints: undefined },
     ) : 0;
+    const progress = data.progress;
+    ctx.session!.resumeDelivery = progress && !progress.done && progress.delivery
+      ? { report: progress.delivery, revisions: progress.revisions, pending: progress.pending } : undefined;
     if (data.progress?.pending.length) {
       messages.push({ role: 'user', content: '中断时这些操作结果不确定。先核对实际状态，禁止直接重放。' +
         JSON.stringify(data.progress.pending) });

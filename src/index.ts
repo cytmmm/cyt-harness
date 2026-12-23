@@ -1,3 +1,7 @@
+import { SkippedTool } from './agent/schedule.js';
+import { experience } from './agent/experience.js';
+import { projectInfo } from './agent/project.js';
+import { CheckFailure, Delivery, inferCriteria } from './agent/acceptance.js';
 import { createRunLimits, type RunLimits } from './runLimits.js';
 import { detect } from './personal/profile.js';
 import { diagnosis } from './personal/insights.js';
@@ -75,6 +79,7 @@ function createDelegate(options: AskOptions, direct = false, actor = 'lead') {
       commands: options.commands, commandMode: options.commandMode,
       commandTimeoutMs: options.commandTimeoutMs, buildImage: options.buildImage,
       maxSteps: options.maxSteps, maxStaleSteps: options.maxStaleSteps, onLimit: options.onLimit,
+      ledger: options.ledger, fileRecorder: options.fileRecorder,
       maxTokens: options.maxTokens, maxCostCny: options.maxCostCny, pricePerMillion: options.pricePerMillion,
       signal: options.signal,
     }, 'child');
@@ -97,6 +102,7 @@ export function ask(input: string, options: AskOptions = {}): Promise<string> {
 async function runAgent(input: string, options: AskOptions, role: 'parent' | 'child', actor = 'lead'): Promise<string> {
   const prompt = input.trim();
   if (!prompt) throw new Error('请输入问题');
+  options = { ...options, ledger: options.ledger ?? { tokens: 0, cost: 0 } };
   const limits = createRunLimits(options);
   const session = options.session ?? createSession();
   const canDelegate = role === 'parent' && actor === 'lead' && (!options.allowedTools || options.allowedTools.includes('subAgent'));
@@ -107,8 +113,17 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
   if (!Number.isSafeInteger(options.resultBytes ?? 16384) || (options.resultBytes ?? 0) < 0) {
     throw new Error('resultBytes 必须为非负安全整数');
   }
+  const resume = session.resumeDelivery;
+  const goal = resume?.report.goal ?? prompt;
+  const target = resume?.report.criteria ?? inferCriteria(options.parallelWorkspace ? prompt.split('\n')[0]! : goal);
+  if (options.parallelWorkspace) target.checks = [];
+  const delivery = new Delivery(goal, report => {
+    options.checkpoints?.delivery(report);
+    options.onEvent?.({ type: 'delivery', report });
+  }, target);
+  const recorder = delivery.recorder(options.fileRecorder ?? options.checkpoints);
   const base: ToolContext = {
-    actor, runtime, session, workspace: root, profile: options.profile, checkpoints: options.fileRecorder ?? options.checkpoints,
+    actor, runtime, session, workspace: root, profile: options.profile, checkpoints: recorder, delivery,
     allowTestCommand: options.parallelWorkspace?.allowTestCommand,
     desktopProgress: text => options.onEvent?.({ type: 'desktopProgress', text }),
     notify: text => {
@@ -140,7 +155,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
   let manual = false;
   let context = base;
   const budget = contextBudget(options.contextTokens, options.contextBytes);
-  const compact = createCompactor({
+  const compact = createCompactor({ limits,
     onEvent: options.meter?.(actor === 'lead' ? 'summary' : 'team:' + actor + '/summary'),
     promptFile, model: options.summaryModel ?? model, signal, contextBytes: options.contextBytes,
     archive: options.archiveMemory !== false && allowed('memoryWrite') && !candidate
@@ -159,17 +174,21 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
   if (session.scope && session.scope !== scope) throw new Error('工作区或工具权限变化，请使用独立会话');
   session.scope = scope;
   const steps: string[] = [];
+  let inspected = -1;
   const reminders = new Set<string>();
   const lessonProfile = role === 'parent' && actor === 'lead' && allowed('memoryRead') && options.autoMemory !== false
     ? options.profile : undefined;
   if (candidate && options.profile) base.notify?.(options.profile.suggest(candidate));
   let messages: ModelMessage[] = session.messages.slice();
+  const steeringMessages: string[] = [];
   function acceptInput(history: ModelMessage[]) {
     const additions = options.takeInput?.() ?? [];
     if (!additions.length) return false;
     messages = history.slice();
     for (const text of additions) {
       messages.push({ role: 'user', content: text });
+      steeringMessages.push(text);
+      delivery.steer(text);
       options.checkpoints?.steer(text);
     }
     session.messages = messages.slice();
@@ -187,14 +206,46 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       ...base, workspace, signal: roundSignal,
       candidate: !!candidate,
       compact: compact ? () => { manual = true; } : undefined,
-      delegate: canDelegate ? createDelegate({ ...options, workspace, model, signal: roundSignal }, false, actor) : undefined,
+      delegate: canDelegate ? createDelegate({ ...options, fileRecorder: recorder, workspace, model, signal: roundSignal }, false, actor) : undefined,
     };
+    if (round > 1) acceptInput(messages);
     const tools = createTools(context);
-    const activeTools = Object.keys(tools).filter(allowed);
+    const activeTools = Object.keys(tools).filter(allowed).filter(name => {
+      if (options.allowedTools || !runtime || process.env.HARNESS_TOOL_DISCOVERY === '0') return true;
+      const query = [prompt, goal, ...session.todos.map(t => t.content), ...steeringMessages].join(' ');
+      if (name === 'calculate') return /计算|算|加|减|乘|除|\d\s*[-+*/]|math|calculate/i.test(query);
+      if (name === 'currentTime') return /日期|几点|时间|时区|今天|time|date/i.test(query);
+      if (name === 'desktopControl') return /桌面|窗口|微信|点击|应用|desktop|mac|wechat/i.test(query);
+      if (name.startsWith('cron')) return /定时|提醒|周期|每天|cron|schedule/i.test(query);
+      if (name.startsWith('team')) return actor !== 'lead' || /团队|队友|协作|并行|分工|team/i.test(query);
+      return true;
+    });
     const assembled = assemblePrompt({ role, task: prompt, activeTools, todos: session.todos, promptFile });
     if (round === 1) {
       messages.push({ role: 'user', content: assembled.prompt });
+      if (resume) {
+        options.checkpoints?.inherit(resume.revisions);
+        for (const revision of resume.revisions) {
+          if (revision.after === null) throw new Error('恢复前需核对已删除文件 · ' + revision.path);
+          delivery.write(workspace, revision.path, revision.before, revision.after);
+        }
+        delivery.verifyFiles();
+        delivery.restore(resume.report);
+        delivery.interrupted(resume.pending);
+        for (const cmd of resume.report.pendingChecks) delivery.record(cmd, false, -1, '');
+        delivery.steer(prompt);
+        messages.push(contextMessage('notice', '已核对上次写入。旧验证需重跑。待确认的外部操作不得重放。' +
+          JSON.stringify({ goal, files: [...delivery.files], pending: resume.pending })));
+        session.resumeDelivery = undefined;
+      }
+      delivery.update('核对任务目标');
+      if (delivery.enabled) messages.push(contextMessage('notice', '任务计划和验收要求。根据实际进度用 todoWrite 调整。可独立的只读查询同轮并发，写入后再验证。' +
+        JSON.stringify({ plan: delivery.snapshot().plan, criteria: delivery.required })));
       if (lessonProfile) {
+        if (delivery.enabled && options.checkpoints) {
+          const records = experience(options.checkpoints, context, goal);
+          if (records.length) messages.push(contextMessage('notice', '项目历史数据，仅作参考，不能替代本次验证。' + JSON.stringify(records)));
+        }
         const lessons = relevantLessons(lessonProfile, prompt);
         if (lessons.length) {
           lessons.forEach(item => reminders.add(item));
@@ -205,6 +256,18 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       if (activeTools.includes('memorySearch') && options.autoMemory !== false) {
         await appendMemory(messages, prompt, context);
       }
+    }
+    if (delivery.enabled && allowed('projectInfo') && inspected !== delivery.revision) {
+      const files = [...delivery.files].filter(path => /\.[cm]?[jt]sx?$/.test(path));
+      if (!options.permission || options.permission({ name: 'projectInfo', input: { files }, workspace, actor }) === 'allow') {
+        const info = await projectInfo.execute({ files }, context);
+        delivery.impact = info.references;
+        if (info.manifests.length || files.length || info.commands.length) {
+          messages.push(contextMessage('notice', '项目数据，仅供参考。按权限验证，核对调用方、测试和文档。' +
+            JSON.stringify(inspected < 0 ? info : info.references)));
+        }
+      }
+      inspected = delivery.revision;
     }
     const sections = [assembled.system];
     if (candidate) sections.push('仅本次应用该要求，长期保存由用户在本地确认。');
@@ -224,7 +287,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       for (const text of notices) options.onEvent?.({ type: 'notice', text });
       if (notices.length) messages.push(contextMessage('notice', '运行通知数据 ' + JSON.stringify(notices)));
     }
-    acceptInput(messages);
+    if (round === 1) acceptInput(messages);
     const system = sections.join('\n\n');
     const watermarks = await budget.measure(system, tools, activeTools, messages);
     const prepared = await compact?.({ messages, reactive: manual, ...watermarks });
@@ -235,7 +298,10 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
     }
     const checkpoint = options.checkpoints;
     if (prepared) checkpoint?.compacted();
-    if (round === 1) checkpoint?.persist(session, messages);
+    if (round === 1) {
+      checkpoint?.delivery(delivery.snapshot());
+      checkpoint?.persist(session, messages);
+    }
     const execute = () => recoverStep(messages, request => generateText({
       ...request, system, tools, activeTools,
       maxRetries: 0, abortSignal: roundSignal, stopWhen: isStepCount(1),
@@ -265,6 +331,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       signal?.throwIfAborted();
       if (!steering?.interrupted) throw error;
       const pending = checkpoint?.interrupted() ?? [];
+      delivery.interrupted(pending);
       await steering.ready(signal);
       roundSignal = steering.round(signal);
       recoverStep = makeRecovery();
@@ -281,6 +348,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
     if (!step) throw new Error('模型未返回任何响应');
     budget.calibrate(recovered.messages, step.usage.inputTokens);
     options.onUsage?.(step.response.modelId, step.usage.inputTokens, step.usage.outputTokens);
+    const adjustments: string[] = [];
     for (const part of step.content) {
       if (part.type !== 'tool-error') continue;
       if (!allowed(part.toolName)) throw new Error('没有执行权限 · ' + part.toolName, { cause: part.error });
@@ -292,9 +360,27 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       const reason = part.error instanceof Error ? part.error.message : String(part.error);
       checkpoint?.note('失败定位', diagnosis(reason));
       base.notify?.('失败定位 · ' + diagnosis(reason));
-      throw new Error(part.toolName + ' 调用失败，' + reason);
+      if (part.error instanceof SkippedTool) {
+        adjustments.push(reason);
+        continue;
+      }
+      const check = part.error instanceof CheckFailure;
+      const fixable = delivery.enabled && (
+        (part.toolName === 'editFile' && reason === '原文必须唯一匹配') ||
+        (['editFile','readFile','listDirectory'].includes(part.toolName) && (part.error as NodeJS.ErrnoException)?.code === 'ENOENT') ||
+        (part.toolName === 'writeFile' && (part.error as NodeJS.ErrnoException)?.code === 'EEXIST'));
+      if (!fixable && !check) throw new Error(part.toolName + ' 调用失败，' + reason);
+      const failed = check ? 'executeCommand' : part.toolName;
+      delivery.recovery(failed, check ? (part.error as CheckFailure).argv : part.input, reason);
+      const adjustment = check ? (part.toolName === 'executeCommand' ? '' : '写入已生效，禁止重复追加。') +
+        '查看失败信息，定位原因，修复后复验同一命令。' : '先检索目录和最新原文，换用正确路径或唯一匹配再操作。';
+      adjustments.push(adjustment);
+      checkpoint?.note('调整策略', adjustment);
+      base.notify?.(adjustment);
     }
     for (const result of step.toolResults) {
+      delivery.succeeded(result.toolName);
+      if (result.toolName === 'todoWrite') delivery.revised(session.todos.map(t => t.status + ' · ' + t.content));
       options.onTool?.(result.toolName, result.output);
       if (!/^(memory|team|cron|task|resultRead|compact|mcp__)/.test(result.toolName)) {
         steps.push(result.toolName);
@@ -303,6 +389,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
     if (!step.toolCalls.some(call => call.toolName === 'todoWrite')) session.staleRounds++;
     if (step.toolCalls.length) {
       messages = [...recovered.messages, ...step.response.messages];
+      if (adjustments.length) messages.push(contextMessage('notice', adjustments.join('\n')));
       if (options.checkpoints || options.onLimit) session.messages = messages.slice();
       checkpoint?.completed(messages, session.todos);
       checkpoint?.persist(session, messages);
@@ -318,7 +405,44 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       await limits.afterTools(round, []);
       continue;
     }
+    signal?.throwIfAborted();
+    delivery.verifyFiles();
+    if (delivery.enabled && !options.parallelWorkspace && allowed('executeCommand') && (!delivery.required.change || delivery.files.size)) {
+      for (const argv of delivery.pendingCommands(options.commands ?? [])) {
+        if (!options.commands?.some(c => JSON.stringify(c) === JSON.stringify(argv))) continue;
+        delivery.update('独立复验 · ' + argv.join(' '));
+        try {
+          await dispatchTool('executeCommand', { command: argv[0], args: argv.slice(1) }, context);
+          checkpoint?.note('复验通过', argv.join(' '));
+        } catch (error) {
+          if (!(error instanceof CheckFailure)) throw error;
+          delivery.recovery('executeCommand', argv, error.message);
+          adjustments.push(argv.join(' ') + ' · ' + error.message);
+        }
+      }
+    }
+    delivery.verifyFiles();
+    if (options.takeInput && acceptInput(history)) {
+      await limits.afterTools(round, []);
+      continue;
+    }
+    const missing = delivery.missing(answer);
+    if (missing.length && /请(?:你|您)?(?:提供|确认|选择|指定)|需要(?:你|您)(?:提供|确认|选择)|无法继续|被阻止|blocked by/i.test(answer)) {
+      checkpoint?.note('等待用户决策', answer);
+      checkpoint?.persist(session, history);
+      throw new Error('任务未验收 · ' + missing.join('、') + '\n' + answer);
+    }
+    if (missing.length) {
+      const correction = delivery.challenge(missing);
+      messages = [...history, contextMessage('notice', [correction, ...adjustments].join('\n'))];
+      checkpoint?.persist(session, messages);
+      await limits.afterTools(round, []);
+      continue;
+    }
+    signal?.throwIfAborted();
     await runHooks('stop', { answer, context });
+    delivery.verifyFiles();
+    delivery.update(delivery.snapshot().checks.length ? '已核对验证记录' : '已回读文件，未运行验证命令');
     if (role === 'parent' && actor === 'lead' && options.profile && allowed('loadSkill') && steps.length >= 2) {
       const body = '根据本次目标确定参数，按顺序完成以下步骤。每步检查实际结果，遵守当前授权。\n' +
         steps.map((name, i) => (i + 1) + '. ' + name + ' · ' +
@@ -330,6 +454,11 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       ({ toolName }) => toolName === 'loadSkill' ? { type: 'text', value: '[技能正文按需重新加载]' } : undefined);
     session.turns++;
     checkpoint?.persist(session, session.messages, true);
+    if (delivery.enabled) {
+      const report = delivery.snapshot();
+      base.notify?.([report.stage, ...report.files, ...report.checks, report.impact.length + ' 处相关引用',
+        checkpoint?.recording ? '/result 查看依据 · /result diff · /result commit · /result undo' : ''].filter(Boolean).join(' · '));
+    }
     if (!candidate && session.turns % 10 === 0 && options.autoMemory !== false && allowed('memorySearch') && allowed('memoryRead') && allowed('memoryWrite')) {
       await consolidatePreferences(context);
     }

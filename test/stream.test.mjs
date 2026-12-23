@@ -45,7 +45,8 @@ test('流式工具调用在完整结束后只执行一次，截断结果不落�
   assert.deepEqual(requests.map(r => r.max_tokens), [8192, 65536, 65536]);
   assert.deepEqual(events.filter(e => e.type === 'textDelta').map(e => e.text), ['已', '完成']);
   assert.deepEqual(events.filter(e => e.type === 'toolEnd'), [{ type: 'toolEnd', id: 'write', success: true }]);
-  assert.equal(events.at(-1).tokens, 16);
+  assert.equal(events.findLast(e => e.type === 'usage').tokens, 16);
+  assert.ok(events.findLast(e => e.type === 'delivery').report.verified);
   assert.deepEqual(events.filter(e => e.type === 'usage').map(e => e.cached), [undefined, undefined, undefined]);
 });
 

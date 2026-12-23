@@ -9,6 +9,14 @@ import { Profile, Router } from '../dist/index.js';
 const cli = resolve('dist/cli.js');
 const cases = [
   {
+    name: '测试失败后自主修复',
+    files: { 'math.cjs': 'module.exports=(a,b)=>a-b',
+      'sum.test.cjs': "require('node:assert').equal(require('./math.cjs')(3,2),5)" },
+    task: '第一步先运行 node --test sum.test.cjs，根据失败信息修复 math.cjs 的减号，保留格式，不改测试，复验同一命令直到测试通过。',
+    check: ['node','--test','sum.test.cjs'],
+    expected: { 'math.cjs':'module.exports=(a,b)=>a+b', 'sum.test.cjs': "require('node:assert').equal(require('./math.cjs')(3,2),5)" },
+  },
+  {
     name: '修复运算错误',
     files: { 'math.js': 'export const add = (a, b) => a - b;\n' },
     task: '只用 readFile 和 editFile 修复 math.js 中的 add，把 a - b 改为 a + b，保留原格式。',
@@ -39,6 +47,10 @@ for (const item of cases) {
   const root = mkdtempSync(join(tmpdir(), 'cyt-eval-'));
   const env = { ...process.env, CYT_HOME: join(root, '.profile'), HARNESS_WORKSPACE: root,
     HARNESS_AUTOSAVE: '1', HARNESS_ALLOWED_TOOLS: 'readFile,writeFile,editFile', HARNESS_ASK_TOOLS: '', HARNESS_AUTO_MEMORY: '0' };
+  if (item.check) {
+    env.HARNESS_ALLOWED_TOOLS = 'readFile,editFile,executeCommand';
+    env.HARNESS_COMMANDS = JSON.stringify([item.check]);
+  }
   const run = (args, settings = env) => promisify(execFile)(process.execPath, [cli, ...args],
     { cwd: root, env: settings, timeout: 60000 });
   const start = Date.now();
@@ -58,6 +70,11 @@ for (const item of cases) {
     for (const [path, expected] of Object.entries(item.expected)) {
       const actual = readFileSync(join(root, path), 'utf8').trim();
       if (typeof expected === 'string' ? actual !== expected : !expected.test(actual)) throw new Error('文件结果不匹配 · ' + path);
+    }
+    if (item.check) {
+      const {stdout} = await run(['/result']);
+      if (!stdout.includes('通过 · ' + item.check.join(' ')) || !/调整策略 [1-9]/.test(stdout)) throw new Error('缺少失败和复验记录');
+      await promisify(execFile)(process.execPath, item.check.slice(1), { cwd: root, timeout: 60000 });
     }
     passed = true;
   } catch (error) {

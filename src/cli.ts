@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { experience } from './agent/experience.js';
+import { actions } from './agent/actions.js';
 import { storage } from './personal/storage.js';
 import { init, localHelp, loadSettings, doctor } from './setup.js';
 import { randomUUID } from 'node:crypto';
@@ -38,7 +40,7 @@ const restricted = ['calculate', 'currentTime', 'todoWrite', 'listDirectory', 'r
 const askTools = new Set((process.env.HARNESS_ASK_TOOLS ?? 'editFile,taskWorktree,mcpConnect')
   .split(',').map(name => name.trim()).filter(Boolean));
 
-async function respond(input: string, runtime: Runtime, controls: Pick<AskOptions, 'approve' | 'onEvent' | 'stream' | 'signal' | 'takeInput' | 'steering'> = {}, argv?: string[]) {
+async function respond(input: string, runtime: Runtime, controls: Pick<AskOptions, 'approve' | 'onEvent' | 'stream' | 'signal' | 'takeInput' | 'steering'> = {}, argv?: string[]): Promise<string> {
   let line = input.trim();
   const help = localHelp(line);
   if (help) return help;
@@ -73,6 +75,44 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
     notify: (text: string) => controls.onEvent?.({ type: 'notice', text }) };
   const [command, action, id] = line.split(/\s+/);
   const argument = line.slice(command?.length ?? 0).trim();
+  if (command === '/result') return stripVTControlCharacters(redact(await actions(argument, checkpoints, context)));
+  if (command === '/history') {
+    const routes: Record<string, string> = { show: '/blackbox', resume: '/resume', save: '/checkpoint', result: '/result', list: '/timeline' };
+    const route = routes[action ?? 'list'];
+    if (typeof route !== 'string') throw new Error('用法 /history list|show|resume|save|result');
+    return respond(route + ' ' + argument.slice(action?.length ?? 0).trim(), runtime, controls);
+  }
+  if (command === '/me') {
+    const routes: Record<string, string> = { rules: '/rules', dna: '/dna', profile: '/profile', lessons: '/lessons' };
+    if (!action) return ['/me profile · /me rules · /me dna · /me lessons', await respond('/profile', runtime, controls)].join('\n');
+    if (typeof routes[action] !== 'string') throw new Error('用法 /me profile|rules|dna|lessons');
+    return respond(routes[action] + ' ' + argument.slice(action.length).trim(), runtime, controls);
+  }
+  if (command === '/project') {
+    if (action === 'history') {
+      if (context.allowedTools && !context.allowedTools.includes('memoryRead')) throw new Error('没有执行权限 · memoryRead');
+      return stripVTControlCharacters(redact(JSON.stringify(experience(checkpoints, context, argument.slice(7).trim()), null, 2)));
+    }
+    const result = await dispatchTool('projectInfo', action === 'impact' ? { files: argument.slice(7).split(/\s+/) } :
+      argument ? { symbol: argument } : {}, context);
+    return stripVTControlCharacters(redact(JSON.stringify(result, null, 2)));
+  }
+  if (command === '/jobs') {
+    if (privateMode) throw new Error('私密模式没有后台命令');
+    if (!controls.onEvent && ['ci','run'].includes(action ?? '')) throw new Error('请在持续运行的交互终端启动后台任务');
+    const routes: Record<string, string> = { wait: 'backgroundWait', stop: 'backgroundStop', show: 'backgroundStatus', list: 'backgroundList' };
+    if (action === 'ci' && id && /^\d+$/.test(id)) {
+      return JSON.stringify(await dispatchTool('backgroundRun', { command:'gh', args:['run','watch',id,'--exit-status'] }, context));
+    }
+    if (action === 'run' && id) {
+      const { parseCommandLine } = await import('./tools/commandLine.js');
+      const {command,args} = parseCommandLine(argument.slice(4).trim());
+      return JSON.stringify(await dispatchTool('backgroundRun', {command,args}, context));
+    }
+    const route = routes[action ?? 'list'];
+    if (typeof route !== 'string') throw new Error('用法 /jobs list|show|wait|stop 编号 · /jobs run 命令 · /jobs ci 运行编号');
+    return stripVTControlCharacters(redact(JSON.stringify(await dispatchTool(route, id ? {id} : {}, context), null, 2)));
+  }
   if (command === '/pack' || command === '/unpack') {
     if (privateMode) throw new Error('私密模式不支持工作胶囊');
     if (command === '/unpack' && argument.endsWith(' --continue') && !controls.onEvent) {

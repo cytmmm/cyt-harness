@@ -61,6 +61,18 @@ export const runtimeTools = [
     execute: (_, ctx) => runtime(ctx).jobs.start(ctx),
   }),
   buildTool({
+    name: 'backgroundWait', description: '等待自己的后台任务退出并取得实际结果，避免反复查询。', schema: byId,
+    execute: ({ id }, ctx) => runtime(ctx).jobs.wait(id, ctx.actor ?? 'lead', ctx.signal),
+  }),
+  buildTool({
+    name: 'backgroundStop', description: '停止指定的后台进程。', schema: byId,
+    execute: ({ id }, ctx) => runtime(ctx).jobs.stop(id, ctx.actor ?? 'lead'),
+  }),
+  buildTool({
+    name: 'backgroundList', description: '查看当前会话自己的后台任务。', schema: empty,
+    execute: (_, ctx) => runtime(ctx).jobs.list(ctx.actor ?? 'lead'),
+  }),
+  buildTool({
     name: 'backgroundStatus', description: '查询自己的后台命令及输出。', schema: byId,
     execute: ({ id }, ctx) => runtime(ctx).jobs.get(id, ctx.actor ?? 'lead'),
   }),

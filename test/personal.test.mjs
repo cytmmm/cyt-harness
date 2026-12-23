@@ -117,6 +117,7 @@ test('测试规则只执行已授权命令，负向纠正不会触发命令', as
   assert.equal(ctx.profile.confirm().kind, 'test');
   const notices = [];
   const input = { path: 'x.txt', content: 'written' };
+  writeFileSync(join(ctx.workspace, 'receipt.test.cjs'), "require('node:assert').equal(require('node:fs').readFileSync('x.txt','utf8'),'written')");
   await dispatchTool('writeFile', input, { ...ctx, commands: [['node','--test']], notify: n => notices.push(n) });
   assert.match(notices.join(''), /测试通过/);
   await assert.rejects(dispatchTool('writeFile', { ...input, path: 'b.txt' }, {

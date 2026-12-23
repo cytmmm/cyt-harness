@@ -8,6 +8,7 @@ import { contextKind } from './context.js';
 import { assemblePrompt } from './prompt.js';
 
 type Options = {
+  limits?: ReturnType<typeof import('./runLimits.js').createRunLimits>;
   onEvent?: Emit;
   promptFile?: string;
   model: LanguageModel;
@@ -73,7 +74,7 @@ function summaryInput(messages: ModelMessage[]) {
   }));
 }
 
-export function createCompactor({ model, signal, onEvent, archive, promptFile, contextBytes = 65536 }: Options) {
+export function createCompactor({ limits, model, signal, onEvent, archive, promptFile, contextBytes = 65536 }: Options) {
   if (!Number.isSafeInteger(contextBytes) || contextBytes < 0) {
     throw new Error('HARNESS_CONTEXT_BYTES 必须为非负安全整数，0 表示关闭');
   }
@@ -136,8 +137,9 @@ export function createCompactor({ model, signal, onEvent, archive, promptFile, c
     const { system, prompt, summaryLabel } = assemblePrompt({
       role: 'summary', task: JSON.stringify(summaryInput(older)), promptFile,
     });
+    limits?.beforeRequest(typeof model === 'string' ? model : model.modelId);
     const result = await generateText({
-      model: onEvent ? guarded(model, { onEvent, signal }, { compacted: false }) : model,
+      model: onEvent || limits ? guarded(model, { onEvent, signal, limits }, { compacted: false }) : model,
       abortSignal: signal, maxRetries: 0, system, prompt,
     });
     if (result.finishReason !== 'stop' || !result.text.trim()) {

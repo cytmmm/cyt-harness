@@ -34,14 +34,14 @@
     "marked": "^16.4.2",
     "react": "^19.3.1",
     "string-width": "^7.2.0",
+    "typescript": "^5.9.3",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@ai-sdk/provider": "^4.0.40",
     "@types/node": "^22.20.8",
-    "@types/react": "^19.3.4",
-    "typescript": "5.9"
+    "@types/react": "^19.3.4"
   },
   "files": [
     "dist/**/*.js",
