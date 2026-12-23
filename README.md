@@ -19,7 +19,7 @@
 
 ## 源码启动
 
-> **版本提示**　[内测版 v0.2.0-beta.2](https://github.com/cytmmm/cyt-harness/releases/tag/v0.2.0-beta.2) 已包含演示中的功能。动图和截图使用本地示例数据。
+> **版本提示**　[内测版 v0.2.0-beta.3](https://github.com/cytmmm/cyt-harness/releases/tag/v0.2.0-beta.3) 已包含演示中的功能。动图和截图使用本地示例数据。
 
 准备 **Node.js 22.13 或更高版本**。在仓库根目录执行以下命令，最后一行应输出 `3`，无需模型密钥。
 
@@ -40,11 +40,11 @@ npm start -- /calc 1 + 2
 <details>
 <summary><strong>从 GitHub Release 安装、检查或回退版本</strong></summary>
 
-从 [GitHub Release](https://github.com/cytmmm/cyt-harness/releases/tag/v0.2.0-beta.2) 下载同一版本的安装包和 `SHA256SUMS`，进入下载目录执行以下命令。
+从 [GitHub Release](https://github.com/cytmmm/cyt-harness/releases/tag/v0.2.0-beta.3) 下载同一版本的安装包和 `SHA256SUMS`，进入下载目录执行以下命令。
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-npm install -g ./cyt-harness-0.2.0-beta.2.tgz
+npm install -g ./cyt-harness-0.2.0-beta.3.tgz
 cyt /calc 1 + 2
 ```
 
