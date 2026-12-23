@@ -29,8 +29,9 @@ export function useEditorInput(handle: (input: string, key: Key) => void) {
 export const help = [
   '  /  搜命令或中文用途     @  选择文件路径     Ctrl+R  搜索历史',
   '  ↑ ↓  移动选择     Tab  补全     Enter  确认     Esc  返回或中断',
-  '  Ctrl+T  任务面板     Ctrl+U  清空输入     Ctrl+J  换行',
+  '  Ctrl+L  时间轴     Ctrl+T  任务面板     Ctrl+U  清空输入     Ctrl+J  换行',
   '  Ctrl+A / E  跳到首尾     Ctrl+D  退出',
+  '  执行中按 Enter 调整计划，Ctrl+P 暂停或继续，Esc 结束任务',
   '', ...builtins.map(x => '  ' + x.value.padEnd(15) + x.label + (x.hint ? '  ·  ' + x.hint : '')),
 ].join('\n');
 
@@ -70,7 +71,7 @@ export class Editor {
 
   submit() {
     const line = this.value.trim();
-    if (line && !line.startsWith('/profile import ') && this.history.at(-1) !== line) this.history.push(line);
+    if (line && !/^\/(profile|dna)\s+import\s/.test(line) && this.history.at(-1) !== line) this.history.push(line);
     this.position = this.history.length;
     this.draft = '';
     this.set('');

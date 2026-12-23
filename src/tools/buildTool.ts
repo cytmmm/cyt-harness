@@ -10,7 +10,8 @@ export type ToolContext = {
   actor?: string;
   runtime?: Runtime;
   profile?: Profile;
-  checkpoints?: Checkpoints;
+  checkpoints?: Pick<Checkpoints, 'tracking' | 'check' | 'record'> & { readonly recording?: boolean };
+  allowTestCommand?: boolean;
   restoring?: { expected: string; remove: boolean };
   candidate?: boolean;
   desktopProgress?: (text: string) => void;
@@ -64,6 +65,7 @@ export function buildTool<Schema extends z.ZodType, Output>(definition: Definiti
       return pending ? pending.then(() => output) : output;
     }
     function invoke(): Awaited<Output> | Promise<Awaited<Output>> {
+      if (context.signal?.aborted) return Promise.reject(context.signal.reason);
       const output = definition.execute(validate(input), context);
       return output instanceof Promise ? output.then(finish) : finish(output as Awaited<Output>);
     }

@@ -34,6 +34,7 @@ function safeText(value: string) {
 export function classify(input: string, scope: Scope = 'project'): Candidate {
   const source = safeText(input);
   const base = { scope, source, text: source };
+  if (source.startsWith('失败经验 · ')) return { ...base, kind: 'failure', value: '' };
   const path = source.match(/(?:禁止|不要|不允许|不能)(?:再|直接)?(?:修改|写入|改动|写)\s*[\x60"“]?([A-Za-z0-9_./-]+)[\x60"”]?(?:\s*(?:目录|文件夹|文件))?[。！! ]*$/);
   if (path) {
     const value = path[1]!.replace(/^\.\//, '').replace(/\/+$/, '');
@@ -54,7 +55,7 @@ export function detect(input: string): Candidate | undefined {
   return classify(input, scope);
 }
 
-function readJson(file: string) {
+export function readJson(file: string) {
   const info = lstatSync(file, { throwIfNoEntry: false });
   if (!info) return;
   if (!info.isFile() || info.nlink !== 1) throw new Error('档案必须是普通文件');
@@ -72,6 +73,7 @@ export class Profile {
   readonly project: string;
   readonly root: string;
   pending?: Candidate;
+  lastFailure?: string;
   workflow?: Workflow;
   constructor(root: string, home = process.env.CYT_HOME || join(homedir(), '.cyt')) {
     this.home = resolve(home);
@@ -118,6 +120,37 @@ export class Profile {
   }
 
   active() { return this.rules().filter(rule => rule.enabled); }
+
+  dna() {
+    const rules = this.rules();
+    const skills = this.skills();
+    const lines = ['CYT DNA · ' + rules.filter(r => r.enabled).length + ' 条已启用 · ' + skills.length + ' 个流程'];
+    for (const scope of ['personal', 'project'] as const) {
+      lines.push('', scope === 'personal' ? '个人习惯 · 跨项目' : '项目约定 · 当前工作区');
+      const items = rules.filter(rule => rule.scope === scope);
+      if (!items.length) lines.push('  暂无记录');
+      for (const r of items) {
+        const label = { preference: '偏好', test: '测试', denyWrite: '禁写', failure: '经验' }[r.kind];
+        lines.push([r.enabled ? '●' : '○ 停用', r.id.slice(0, 8), label, r.text,
+          r.repeats ? '重复提出 ' + r.repeats + ' 次' : ''].filter(Boolean).join('  '));
+      }
+    }
+    if (skills.length) lines.push('', '可复用流程', ...skills.map(s => '/' + s.name + '  ' + s.description));
+    if (this.pending) lines.push('', this.describe());
+    return [...lines, '', '/dna add 偏好   /dna show 编号   /dna edit 编号 新内容   /dna export'].join('\n');
+  }
+
+  remember(input: string, scope: Scope) {
+    const candidate = classify(input, scope);
+    const previous = this.pending;
+    try {
+      const status = this.suggest(candidate);
+      if (!this.pending) return status;
+      return '已保存 · ' + this.confirm().id.slice(0, 8);
+    } finally {
+      this.pending = previous?.text === candidate.text && previous.scope === scope ? undefined : previous;
+    }
+  }
 
   suggest(candidate: Candidate) {
     const key = (s: string) => s.toLowerCase().replace(/[\s，。！,.!]/g, '');

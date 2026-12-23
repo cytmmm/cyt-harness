@@ -6,6 +6,10 @@ const catalog: [string, string, string?][] = [
   ['resume', '恢复对话', '检查点名称'], ['todo', '查看当前待办'], ['agent', '委派独立任务', '任务说明'],
   ['doctor', '检查模型与工作区配置'], ['version', '查看版本'], ['data', '项目数据与保留期限'],
   ['workflow', '查看可复用流程'], ['stats', '模型用量与成本'], ['profile', '个人和项目档案'],
+  ['dna', 'CYT DNA · 个人习惯与项目约定'], ['lessons', '失败记忆与解决办法'], ['parallel', '平行世界 · 比较三个实现'],
+  ['timeline', '任务时间轴'], ['blackbox', 'AI 黑匣子 · 执行明细'], ['brief', '每日开工简报'],
+  ['echo', '文件回忆'], ['pack', '打包最近任务为工作胶囊', '名称'], ['unpack', '查看或接续胶囊', '名称 [--continue|--apply]'],
+  ['buddy', 'ASCII 终端伙伴'],
   ['ls', '浏览工作区目录'], ['read', '读取文件', '文件路径'], ['skill', '查看技能正文', '技能名称'],
   ['write', '新建文件', '文件名 内容'], ['append', '追加文件', '文件名 内容'],
   ['overwrite', '覆盖文件', '文件名 内容'], ['exec', '运行工作区命令', '程序和参数'],
@@ -39,6 +43,13 @@ export function matchOptions(options: Option[], phrase: string) {
 
 export function subcommands(line: string, models: Record<string, string>): Option[] {
   const groups: Record<string, [string, string, string?][]> = {
+    '/buddy': [['on', '开启伙伴'], ['off', '关闭伙伴'], ['style', '更换外观', 'cat|bot|owl'], ['name', '给伙伴取名', '名字'], ['pet', '摸摸伙伴']],
+    '/blackbox': [['replay','逐条回放操作','run-编号 [起始步骤] [倍速]'], ['retry','定位失败并重新规划','run-编号 [工具轮步骤]']],
+    '/timeline': [['compare','比较两个分支','run-编号 run-编号'], ['rewind','恢复文件和对话','run-编号 工具轮步骤']],
+    '/dna': [['add','保存个人习惯','偏好'], ['show','查看形成依据','编号'], ['edit','修改规则','编号 新内容'],
+      ['disable','停用','编号'], ['enable','启用','编号'], ['delete','删除','编号'], ['export','导出个人档案'], ['import','合并档案','JSON']],
+    '/lessons': [['add','保存项目经验','关键词 => 解决办法'], ['save','记录上次工具失败的解决办法','解决办法'], ['search','搜索经验','关键词'], ['find','模型语义检索','问题描述']],
+    '/parallel': [['run','并行尝试三种实现','任务'], ['diff','查看方案差异','A/B/C'], ['apply','应用一个方案','A/B/C'], ['discard','丢弃候选方案'], ['merge','合并并验证候选','A B [C]']],
     '/model': [
       ['auto', '按任务自动选择'],
       ...Object.entries(models).map(([name, model]): [string, string] =>

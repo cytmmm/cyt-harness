@@ -1,4 +1,8 @@
+import { Steering } from '../steering.js';
+import type { Buddy } from '../personal/buddy.js';
+import { Companion } from './buddy.js';
 import { contextMessage } from '../context.js';
+import { category } from '../personal/routing.js';
 import { Welcome, Status, Activity, toolName, duration, type Tool } from './chrome.js';
 import { builtins, matchOptions, subcommands, type Option } from './commands.js';
 import { useEffect, useRef, useState } from 'react';
@@ -13,7 +17,10 @@ import { Approval, Message, clean, detail, preview, mint, gold, lilac, muted, ty
 
 type Props = {
   startup?: string;
-  respond(line: string, controls: Pick<AskOptions, 'approve' | 'onEvent' | 'signal'>): Promise<string>;
+  timeline(): { name: string; goal: string; created: string; done: boolean; parent?: string;
+    steps: { step: number; label: string; detail?: string; boundary: boolean }[] }[];
+  buddy(): Buddy;
+  respond(line: string, controls: Pick<AskOptions, 'approve' | 'onEvent' | 'signal' | 'takeInput' | 'steering'>): Promise<string>;
   describe(error: unknown): string;
   runtime: Runtime;
   session: Session;
@@ -108,6 +115,10 @@ function App(props: Props) {
   const [draft, setDraft] = useState('');
   const [started, setStarted] = useState(0);
   const [taskPage, setTaskPage] = useState(0);
+  const [history, setHistory] = useState<ReturnType<Props['timeline']>>();
+  const [runIndex, setRunIndex] = useState(0);
+  const [stepIndex, setStepIndex] = useState(0);
+  const selectedRun = history?.[runIndex];
   const [panel, setPanel] = useState(false);
   const [selection, setSelection] = useState(0);
   const [approval, setApproval] = useState<'no' | 'yes' | 'always'>('no');
@@ -117,6 +128,11 @@ function App(props: Props) {
   const pending = useRef<Decision[]>([]);
   const grants = useRef(new Set<string>());
   const running = useRef<AbortController | null>(null);
+  const additions = useRef<string[]>([]);
+  const steering = useRef(false);
+  const controller = useRef(new Steering());
+  const [buddy, setBuddy] = useState(props.buddy);
+  const [mood, setMood] = useState('(^.^) 就绪');
   const stopped = useRef(false);
   const current = pending.current[0];
   const suggestion = !searching && !started && !current && !editor.value && props.mode() !== 'private' && props.suggestion();
@@ -128,7 +144,7 @@ function App(props: Props) {
   const rows = stdout.rows || 24;
   const page = Math.max(1, rows - 12);
   const left = inputEditor.left;
-  const fileQuery = !hidden && !searching && !current && !started && (!left.startsWith('/') || left.startsWith('/read '))
+  const fileQuery = !hidden && !searching && !current && !started && (!left.startsWith('/') || /^\/(read|echo) /.test(left))
     ? left.match(/(?:^|\s)@"([^"\n]*)$/)?.[1] ?? left.match(/(?:^|\s)@([^\s@"]*)$/)?.[1] : undefined;
   const dir = fileQuery?.slice(0, fileQuery.lastIndexOf('/') + 1);
   useEffect(() => {
@@ -193,11 +209,18 @@ function App(props: Props) {
     if (!line) return;
     if (line.startsWith('/permissions ')) grants.current.clear();
     if (line === '/exit') { stop(); exit(); return; }
+    if (line === '/timeline') {
+      try { setHistory(props.timeline()); setRunIndex(0); setStepIndex(0); setPanel(false); }
+      catch (error) { append({ kind: 'error', text: describe(error) }); }
+      return;
+    }
     if (line === '/tasks') { setTaskPage(0); setPanel(open => !open); return; }
-    append({ kind: 'user', text: line.startsWith('/profile import ') ? '/profile import' : line });
+    append({ kind: 'user', text: line.match(/^\/(?:profile|dna)\s+import(?=\s)/)?.[0] ?? line });
     if (line === '/help') { append({ kind: 'local', text: help }); return; }
     const abort = new AbortController();
     running.current = abort;
+    steering.current = !line.startsWith('/');
+    controller.current = new Steering();
     const tools = new Map<string, Tool>();
     const start = Date.now();
     let calls = 0;
@@ -250,6 +273,8 @@ function App(props: Props) {
     try {
       const text = await props.respond(line, {
         signal: abort.signal, onEvent,
+        steering: steering.current ? controller.current : undefined,
+        takeInput: () => additions.current.splice(0),
         approve: request => new Promise<boolean>(resolve => {
           if (stopped.current || abort.signal.aborted) return resolve(false);
           if (request.grantKey && grants.current.has(request.grantKey)) return resolve(true);
@@ -258,21 +283,30 @@ function App(props: Props) {
         }),
       });
       abort.signal.throwIfAborted();
+      if (line.startsWith('/buddy') || steering.current) setBuddy(props.buddy());
+      setMood(line === '/buddy pet' ? '(^3^) 咕噜咕噜' : '(^o^) 完成');
       if (line.startsWith('/model ')) {
         setModel(props.models[props.mode()] ?? props.models.default ?? props.model);
         setBytes(Buffer.byteLength(JSON.stringify(props.currentSession().messages)));
       }
       const local = requests === 0;
-      append({ kind: local ? 'local' : 'answer', text });
+      append({ kind: local || line.startsWith('/parallel ') ? 'local' : 'answer', text });
       if (!local) append({ kind: 'summary', text: [duration(Date.now() - start),
         calls ? calls + ' 次工具调用' : '', usage ? usage.toLocaleString() + ' tokens' : '',
         cacheInput ? '命中 ' + cacheHits + ' · 未命中 ' + (cacheInput - cacheHits) : ''].filter(Boolean).join('  ·  ') });
     } catch (error) {
+      setMood(abort.signal.aborted ? '(-.-) 已暂停' : '(>_<) 出错了');
       append(abort.signal.aborted ? { kind: 'notice', text: '已中断，已完成的工具操作仍然生效。' }
         : { kind: 'error', text: describe(error) });
     } finally {
       if (editor === regular && props.currentSession() !== session && !line.startsWith('/')) {
         editor.forgetLast(line);
+      }
+      steering.current = false;
+      if (additions.current.length) {
+        const target = props.currentSession() === session ? regular : privateEditor;
+        target.set([...additions.current.splice(0), target.value].filter(Boolean).join('\n'));
+        append({ kind: 'notice', text: '尚未接收的补充要求已放回输入框。' });
       }
       running.current = null;
       setDesktopStage('');
@@ -289,6 +323,37 @@ function App(props: Props) {
         running.current.abort();
         while (pending.current.length) decide(false);
       } else { stop(); exit(); }
+      return;
+    }
+    if (history) {
+      if (key.escape) { setHistory(undefined); return; }
+      if (!selectedRun) return;
+      if (key.leftArrow || key.rightArrow) {
+        setRunIndex(Math.max(0, Math.min(history.length - 1, runIndex + (key.leftArrow ? -1 : 1))));
+        setStepIndex(0);
+      } else if (key.upArrow || key.downArrow || key.pageUp || key.pageDown) {
+        const delta = key.upArrow ? -1 : key.downArrow ? 1 : key.pageUp ? -height : height;
+        setStepIndex(Math.max(0, Math.min(selectedRun.steps.length - 1, stepIndex + delta)));
+      } else if (key.return || ['r','v','b'].includes(input)) {
+        const step = selectedRun.steps[stepIndex];
+        if ((input === 'r' || input === 'b') && !step?.boundary) return;
+        const name = selectedRun.name;
+        const command = input === 'r' ? '/timeline rewind ' + name + ' ' + step!.step :
+          input === 'b' ? '/timeline ' + name + ' ' + step!.step :
+          input === 'v' ? '/blackbox replay ' + name + ' ' + (stepIndex + 1) : '/blackbox ' + name;
+        setHistory(undefined);
+        void submit(command);
+      }
+      return;
+    }
+    if (key.ctrl && input === 'l' && !running.current) { void submit('/timeline'); return; }
+    if (key.ctrl && input === 'p' && steering.current && running.current) {
+      const pause = !controller.current.waiting;
+      controller.current.interrupt(pause);
+      while (pending.current.length) decide(false);
+      setActive([]);
+      setDraft('');
+      setDesktopStage(pause ? '已暂停 · Ctrl+P 继续或输入新要求' : '');
       return;
     }
     if (current) {
@@ -334,6 +399,20 @@ function App(props: Props) {
     if (key.ctrl && input === 't') { setTaskPage(0); setPanel(open => !open); return; }
     if (running.current) {
       if (key.escape) running.current.abort();
+      else if (key.return && steering.current && editor.value.trim() && !running.current.signal.aborted) {
+        const text = editor.value.trim();
+        if (text.startsWith('/') || (!privateMode && category(text) === 'private')) {
+          append({ kind: 'notice', text: '命令或私密请求请等当前任务结束后单独发送。' });
+        } else {
+          additions.current.push(editor.submit());
+          append({ kind: 'user', text: '补充 · ' + text });
+          controller.current.interrupt();
+          setActive([]);
+          setDraft('');
+          setDesktopStage('');
+          append({ kind: 'notice', text: '已请求中断当前步骤，正在按新要求调整计划。' });
+        }
+      }
       else if (!key.return) editor.edit(input, key);
       redraw(n => n + 1);
       return;
@@ -371,7 +450,7 @@ function App(props: Props) {
         } else if (fileQuery !== undefined) {
           const folder = option.value.endsWith('/');
           const path = folder ? '@"' + option.value :
-            left.startsWith('/read ') ? option.value : '@"' + option.value + '" ';
+            /^\/(read|echo) /.test(left) ? option.value : '@"' + option.value + '" ';
           editor.replaceLeft(fileQuery.length + (left.endsWith('@"' + fileQuery) ? 2 : 1), path);
         } else if (key.tab || option.needsInput || (left !== option.value && pick === 0 && left !== '/') ||
             (option.value === '/exit' && left !== '/exit')) {
@@ -397,14 +476,28 @@ function App(props: Props) {
     redraw(n => n + 1);
   });
 
+  const firstStep = Math.max(0, stepIndex - Math.floor(height / 2));
   const draftHeight = Math.min(Math.max(2, (stdout.rows || 24) - 10),
     draft.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(stringWidth(line) / cols)), 0));
   const commandHint = builtins.find(item => editor.value === item.value + ' ')?.hint;
   const hint = commandHint ? '参数  ' + commandHint : panel ? 'Ctrl+T 收起' :
-    started ? 'Esc 中断' : searching ? 'Esc 返回' : editor.value ? 'Ctrl+J 换行' : '/ 命令   @ 文件';
+    started ? steering.current ? 'Enter 补充 · Esc 中断' : 'Esc 中断' : searching ? 'Esc 返回' : editor.value ? 'Ctrl+J 换行' : '/ 命令   @ 文件';
   return <>
     <Static items={entries}>{(item, i) => <Message entry={item} key={i}/>}</Static>
-    {!begun && !entries.length && !started && !panel && !current && !showPicker && !suggestion &&
+    {history && <Box flexDirection="column" borderStyle="round" borderColor={lilac} paddingX={1}>
+      <Text color={mint} bold>任务时间轴  {selectedRun ? (runIndex + 1) + '/' + history.length : '暂无记录'}   ← → 切换任务   Esc 关闭</Text>
+      {selectedRun && <>
+        <Text wrap="truncate-end">{selectedRun.done ? '✓' : '○'} {new Date(selectedRun.created).toLocaleString()}  {clean(selectedRun.goal)}</Text>
+        <Text color={muted}>{selectedRun.name}</Text>
+        {selectedRun.parent && <Text color={gold}>└─ 来自 {clean(selectedRun.parent)}</Text>}
+        {selectedRun.steps.slice(firstStep, firstStep + height).map(item =>
+          <Text key={item.step} color={item.step === stepIndex + 1 ? mint : item.label.includes('失败') ? 'red' : undefined} wrap="truncate-end">
+            {item.step === stepIndex + 1 ? '❯ ' : '  '}{item.boundary ? '◆' : '│'} {item.step}  {clean(item.label + ' ' + (item.detail ?? ''))}
+          </Text>)}
+        <Text color={muted}>↑↓ 选步骤 · Enter 详情 · v 从此回放 · ◆ b 分支 / r 回退文件</Text>
+      </>}
+    </Box>}
+    {!history && !begun && !entries.length && !started && !panel && !current && !showPicker && !suggestion &&
       <Welcome cols={cols} rows={rows} model={props.model} path={runtime.root} mode={props.mode()}/>}
     {panel && !started && !current && !showPicker && <Tasks {...props} session={props.currentSession()}
       page={taskPage} size={Math.max(1, rows - 13)}
@@ -419,8 +512,11 @@ function App(props: Props) {
       <Text dimColor>← → 选择 · Enter 确认 · Esc 忽略</Text>
     </Box>}
     {showPicker && <Picker pending={fileQuery !== undefined && (files?.dir !== dir || !!files?.error)} options={options} selected={focus} title={title} height={height} cols={cols}/>}
+    {buddy.enabled && <Companion pet={buddy} mood={current ? '(o_?) 等你确认' : started ?
+      active.length ? '(o.o) 正在操作' : '(-_-) 思考中' : mood}/>}
     {current ? <Approval request={current.request} yes={approval === 'yes'} alwaysSelected={approval === 'always'} offset={offset} size={page}/> :
-      <Composer editor={inputEditor} busy={!!started} cols={cols} history={searching}/>}
+      <Composer editor={inputEditor} busy={!!started} cols={cols} history={searching}
+        hint={started && steering.current ? ' Enter 调整计划 · Ctrl+P 暂停/继续 · Esc 结束' : undefined}/>}
     {!current && commandHint && <Text color={gold}>  {hint}</Text>}
     <Status mode={props.mode()} model={model} tokens={tokens} cache={cache} bytes={bytes} budget={currentBudget} cols={cols}
       hint={commandHint ? '' : hint}/>

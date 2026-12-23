@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { ask, Profile, Router, createSession, dispatchTool } from '../dist/index.js';
 import { Checkpoints } from '../dist/personal/checkpoint.js';
 import { classify, detect } from '../dist/personal/profile.js';
+import { lessons } from '../dist/personal/lessons.js';
+import { capsule } from '../dist/personal/capsule.js';
 import { fixture, temporaryWorkspace, toolRequest } from '../test-support/fixture.mjs';
 
 function setup(t) {
@@ -13,6 +15,62 @@ function setup(t) {
   const profile = new Profile(temporaryWorkspace(t), home);
   return { profile, workspace: profile.root, session: createSession() };
 }
+
+test('补充要求在工具回执后和最终回复前各处理一次，接续胶囊只导入参考信息', async t => {
+  const ctx = setup(t);
+  const checkpoints = new Checkpoints(ctx.profile);
+  checkpoints.begin('写说明');
+  const queue = [];
+  const { model, requests } = await fixture(t, req => {
+    if (!req.messages.some(m => m.role === 'tool')) {
+      queue.push('保留原文', '补充中文');
+      return toolRequest('writeFile', { path: 'note', content: 'text' });
+    }
+    if (!req.messages.some(m => m.content === '再核对一次')) {
+      queue.push('再核对一次');
+      return { content: '初稿' };
+    }
+    return { content: '终稿' };
+  });
+  const answer = await ask('写说明', { ...ctx, model, checkpoints, takeInput: () => queue.splice(0) });
+  assert.equal(answer, '终稿');
+  assert.equal(requests.length, 3);
+  assert.deepEqual(requests[1].messages.slice(-2).map(m => m.content), ['保留原文', '补充中文']);
+  assert.equal(requests[2].messages.filter(m => m.content === '保留原文').length, 1);
+  checkpoints.finish();
+  const first = checkpoints.history(ctx).next().value;
+  const index = first.progress.log.findIndex(e => e.boundary);
+  const earlier = createSession();
+  checkpoints.branch(first.name, index + 1, { ...ctx, session: earlier });
+  assert.ok(earlier.messages.some(m => m.role === 'tool'));
+  assert.doesNotMatch(JSON.stringify(earlier.messages), /终稿|再核对一次/);
+  await capsule('/pack', 'handoff', checkpoints, ctx);
+  const session = createSession();
+  await capsule('/unpack', 'handoff --continue', checkpoints, { ...ctx, session });
+  assert.equal(session.messages.length, 1);
+  assert.match(session.messages[0].content, /再核对一次.*终稿/);
+  assert.equal(readFileSync(join(ctx.workspace, 'note'), 'utf8'), 'text');
+  const log = checkpoints.load(first.name);
+  log.progress.patches.push('+password: [example]');
+  writeFileSync(join(ctx.profile.project, 'regular-' + first.name + '.json'), JSON.stringify(log));
+  await assert.rejects(capsule('/pack', 'unsafe', checkpoints, ctx), /凭据/);
+  assert.equal(existsSync(join(ctx.workspace, 'unsafe.cyt')), false);
+});
+
+test('工具失败后仅暂存工具名，用户主动保存后下次调用提醒', async t => {
+  const ctx = setup(t);
+  const { model } = await fixture(t, [toolRequest('readFile', { path: 'private-marker' }),
+    toolRequest('readFile', { path: 'file.txt' }), { content: '已读取' }]);
+  await assert.rejects(ask('读取缺失文件', { ...ctx, model }), /readFile/);
+  assert.equal(ctx.profile.rules().length, 0);
+  assert.equal(ctx.profile.lastFailure, 'readFile');
+  lessons(ctx.profile, 'save 先核对文件名');
+  assert.doesNotMatch(JSON.stringify(ctx.profile.rules()), /private-marker/);
+  writeFileSync(join(ctx.workspace, 'file.txt'), '内容');
+  const events = [];
+  await ask('读一下文本', { ...ctx, model, onEvent: event => events.push(event) });
+  assert.ok(events.some(e => e.type === 'notice' && e.text.includes('先核对文件名')));
+});
 
 test('候选偏好确认前不落盘，个人规则跨项目并可停用，重复纠正有统计', async t => {
   const ctx = setup(t);
