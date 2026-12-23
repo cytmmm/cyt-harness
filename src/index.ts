@@ -17,7 +17,7 @@ import { consolidatePreferences } from './recall.js';
 import type { ToolContext } from './tools/buildTool.js';
 import type { Checkpoints } from './personal/checkpoint.js';
 import { mapToolResults, generateText, isStepCount, type LanguageModel, type ModelMessage } from 'ai';
-import { createRecovery } from './recovery.js';
+import { completedTurn, createRecovery } from './recovery.js';
 import { createTools, dispatchTool, getAllBaseTools } from './tools.js';
 import { createSession, type Session } from './tools/todoWrite.js';
 import { createCompactor } from './compact.js';
@@ -150,6 +150,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
   let roundSignal = steering?.round(signal) ?? signal;
   const makeRecovery = () => createRecovery({
     model, fallbackModel: options.fallbackModel, compact, signal: roundSignal, limits,
+    onCompact: () => options.checkpoints?.compacted(),
     stream: options.stream, onEvent: options.onEvent, contextTokens: options.contextTokens,
     continuation: () => assemblePrompt({ role: 'continuation', task: '', promptFile }).system,
   });
@@ -276,7 +277,6 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       await limits.afterTools(round, []);
       continue;
     }
-    if (recovered.messages !== messages) checkpoint?.compacted();
     const step = recovered.result.steps.at(-1);
     if (!step) throw new Error('模型未返回任何响应');
     budget.calibrate(recovered.messages, step.usage.inputTokens);
@@ -313,8 +313,8 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
     if (step.finishReason !== 'stop' || !step.text.trim()) {
       throw new Error('模型未返回完整回答，结束原因 ' + step.finishReason);
     }
-    const answer = (recovered.prefix + step.text).trim();
-    if (options.takeInput && acceptInput([...recovered.messages, { role: 'assistant', content: step.text }])) {
+    const { answer, history } = completedTurn(recovered.messages, recovered.prefix, step.text);
+    if (options.takeInput && acceptInput(history)) {
       await limits.afterTools(round, []);
       continue;
     }
@@ -326,7 +326,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       options.profile.workflow = { name: 'draft', description: steps.join(' → '), body };
       context.notify?.('可复用流程 · ' + steps.join(' → ') + ' · /workflow 查看');
     }
-    session.messages = mapToolResults([...recovered.messages, { role: 'assistant', content: step.text }],
+    session.messages = mapToolResults(history,
       ({ toolName }) => toolName === 'loadSkill' ? { type: 'text', value: '[技能正文按需重新加载]' } : undefined);
     session.turns++;
     checkpoint?.persist(session, session.messages, true);

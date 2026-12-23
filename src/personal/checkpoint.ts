@@ -1,4 +1,4 @@
-import { revision } from './changes.js';
+import { applyChanges, revision } from './changes.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, lstatSync } from 'node:fs';
 import { createTwoFilesPatch } from 'diff';
@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { validateModelMessages, type ModelMessage } from 'ai';
 import { z } from 'zod';
 import type { ToolContext } from '../tools/buildTool.js';
-import { dispatchTool } from '../tools.js';
 import { publish, readJson, type Profile } from './profile.js';
 
 const todos = z.array(z.object({ content: z.string(), status: z.enum(['pending','in_progress','completed']), activeForm: z.string().optional() }));
@@ -229,22 +228,11 @@ export class Checkpoints {
     const messages = data.messages as ModelMessage[];
     if (messages.length && !validateModelMessages({ messages }).valid) throw new Error('检查点消息无效');
     if (data.progress && files) throw new Error('自动进度仅恢复对话，请使用 /resume ' + name);
-    if (files && data.files.length) {
-      if (!ctx.approve || !await ctx.approve({ name: 'restoreFiles', workspace: this.profile.root,
-        input: data.files.map(f => ({ path: f.path, action: f.before === null ? '删除本次新建文件' : '恢复原文' })) })) {
-        throw new Error('未批准文件恢复');
-      }
-      const restore = { ...ctx, workspace: this.profile.root, checkpoints: undefined };
-      for (const item of data.files) {
-        if (await dispatchTool('readFile', { path: item.path }, restore) !== item.after) {
-          throw new Error('文件已变更，停止恢复 · ' + item.path);
-        }
-      }
-      for (const item of data.files) {
-        await dispatchTool('writeFile', { path: item.path, mode: 'overwrite', content: item.before ?? '' },
-          { ...restore, restoring: { expected: item.after, remove: item.before === null } });
-      }
-    }
+    if (files && !ctx.approve && data.files.length) throw new Error('未批准文件恢复');
+    const restored = files ? await applyChanges(
+      data.files.map(({ path, before, after }) => ({ path, before: after, after: before })),
+      { ...ctx, workspace: this.profile.root, checkpoints: undefined },
+    ) : 0;
     if (data.progress?.pending.length) {
       messages.push({ role: 'user', content: '中断时这些操作结果不确定。先核对实际状态，禁止直接重放。' +
         JSON.stringify(data.progress.pending) });
@@ -255,6 +243,6 @@ export class Checkpoints {
     this.autoName = undefined;
     this.progress = undefined;
     if (data.progress) return '已恢复会话，输入下一条指令继续。\n' + this.summary(name, data);
-    return '已恢复会话 · ' + name + (files ? ' · 已恢复文件 ' + data.files.length : ' · 文件保持当前状态');
+    return '已恢复会话 · ' + name + (files ? ' · 本次已恢复文件 ' + restored : ' · 文件保持当前状态');
   }
 }
