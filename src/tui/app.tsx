@@ -4,7 +4,7 @@ import { Companion } from './buddy.js';
 import { contextMessage } from '../context.js';
 import { category } from '../personal/routing.js';
 import { Welcome, Status, Activity, toolName, duration, type Tool } from './chrome.js';
-import { builtins, matchOptions, subcommands, type Option } from './commands.js';
+import { builtins, common, matchOptions, subcommands, type Option } from './commands.js';
 import { useEffect, useRef, useState } from 'react';
 import { Box, Text, Static, render, useApp, useStdout } from 'ink';
 import stringWidth from 'string-width';
@@ -165,7 +165,7 @@ function App(props: Props) {
   const commandSearch = palette && !/\s/.test(left);
   const options = searching ? editor.search(search.value).map(value => ({ value, label: '历史' } as Option))
     : fileQuery != null ? matchOptions(files?.dir === dir ? files?.values ?? [] : [], fileQuery.slice(dir?.length ?? 0))
-    : commandSearch ? matchOptions([...builtins, ...props.workflows()], left.slice(1))
+    : commandSearch ? left === '/' ? common : matchOptions([...builtins, ...props.workflows()], left.slice(1))
     : palette ? subcommands(left, props.models) : [];
   const showPicker = !current && (searching || fileQuery != null || commandSearch || options.length > 0);
   const title = searching ? '搜索历史' : fileQuery != null
@@ -225,6 +225,7 @@ function App(props: Props) {
     const tools = new Map<string, Tool>();
     const start = Date.now();
     let calls = 0;
+    let unverified = false;
     let requests = 0;
     let usage = 0;
     let cacheInput = 0;
@@ -254,7 +255,10 @@ function App(props: Props) {
             setTokens(total => (total ?? 0) + event.tokens!);
           }
           break;
-        case 'delivery': setDelivery(event.report); break;
+        case 'delivery':
+          unverified = event.report.outcome === 'unverified';
+          setDelivery(event.report);
+          break;
         case 'desktopProgress': setDesktopStage(event.text); break;
         case 'notice': append({ kind: 'notice', text: event.text }); break;
         case 'toolStart':
@@ -286,7 +290,7 @@ function App(props: Props) {
       });
       abort.signal.throwIfAborted();
       if (line.startsWith('/buddy') || steering.current) setBuddy(props.buddy());
-      setMood(line === '/buddy pet' ? '(^3^) 咕噜咕噜' : '(^o^) 完成');
+      setMood(unverified ? '待验证' : line === '/buddy pet' ? '(^3^) 咕噜咕噜' : '(^o^) 完成');
       if (line.startsWith('/model ')) {
         setModel(props.models[props.mode()] ?? props.models.default ?? props.model);
         setBytes(Buffer.byteLength(JSON.stringify(props.currentSession().messages)));

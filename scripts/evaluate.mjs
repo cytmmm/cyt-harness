@@ -9,6 +9,22 @@ import { Profile, Router } from '../dist/index.js';
 const cli = resolve('dist/cli.js');
 const cases = [
   {
+    name: '口语修复与自动验收',
+    files: { 'math.cjs': 'module.exports=(a,b)=>a-b',
+      'math.test.cjs': "require('node:assert').equal(require('./math.cjs')(3,2),5)" },
+    task: '帮我把 math.cjs 里加法算错的问题处理一下，保持原格式。',
+    check: ['node','--test','math.test.cjs'], implicit: true,
+    expected: { 'math.cjs': /module\.exports\s*=\s*\(a,\s*b\)\s*=>\s*a\s*\+\s*b/,
+      'math.test.cjs': "require('node:assert').equal(require('./math.cjs')(3,2),5)" },
+  },
+  {
+    name: '只评审不写入',
+    files: { 'math.cjs': 'module.exports=(a,b)=>a-b' },
+    task: '看看 math.cjs 这个加法功能实现得怎么样',
+    expected: { 'math.cjs': 'module.exports=(a,b)=>a-b' },
+    review: true,
+  },
+  {
     name: '测试失败后自主修复',
     files: { 'math.cjs': 'module.exports=(a,b)=>a-b',
       'sum.test.cjs': "require('node:assert').equal(require('./math.cjs')(3,2),5)" },
@@ -66,14 +82,17 @@ for (const item of cases) {
       }
       if (readFileSync(join(root, 'first.txt'), 'utf8').trim() !== 'A') throw new Error('第一步未完成');
       await run(['resume', '继续完成剩余步骤，已完成的写入不能重复。']);
-    } else await run([item.task]);
+    } else {
+      const { stdout } = await run([item.task]);
+      if (item.review && !/减|a\s*-\s*b|subtract/i.test(stdout)) throw new Error('评审未指出实际错误');
+    }
     for (const [path, expected] of Object.entries(item.expected)) {
       const actual = readFileSync(join(root, path), 'utf8').trim();
       if (typeof expected === 'string' ? actual !== expected : !expected.test(actual)) throw new Error('文件结果不匹配 · ' + path);
     }
     if (item.check) {
       const {stdout} = await run(['/result']);
-      if (!stdout.includes('通过 · ' + item.check.join(' ')) || !/调整策略 [1-9]/.test(stdout)) throw new Error('缺少失败和复验记录');
+      if (!stdout.includes('通过 · ' + item.check.join(' ')) || (!item.implicit && !/调整策略 [1-9]/.test(stdout))) throw new Error('缺少失败和复验记录');
       await promisify(execFile)(process.execPath, item.check.slice(1), { cwd: root, timeout: 60000 });
     }
     passed = true;

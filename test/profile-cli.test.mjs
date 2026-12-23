@@ -20,13 +20,13 @@ test('DNA 跨项目迁移个人规则，失败经验仅在当前项目命中关�
   const { baseURL, requests } = await fixture(t, [toolRequest('writeFile',{path:'login.txt',content:'登录'}), ...Array(3).fill({ content: '好' })]);
   Object.assign(env, { AI_BASE_URL: baseURL, AI_MODEL: 'test' });
   await cli('修改登录');
-  await cli('优化缓存');
+  await cli('分析缓存策略');
   assert.doesNotMatch(JSON.stringify(requests[0].messages), /固定前缀/);
   assert.match(JSON.stringify(requests[2].messages), /固定前缀/);
   assert.equal(requests[0].messages[0].content, requests[2].messages[0].content);
   const rule = new Profile(workspace, home).active().find(r => r.kind === 'failure');
   await cli('/dna disable ' + rule.id);
-  await cli('优化缓存');
+  await cli('分析缓存策略');
   assert.doesNotMatch(JSON.stringify(requests[3].messages), /固定前缀/);
   env.CYT_MODE = 'private';
   await assert.rejects(cli('/lessons'), /memoryRead/);

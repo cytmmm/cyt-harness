@@ -29,6 +29,7 @@ export function testCommand(rule: Pick<Candidate, 'value'>, context: ToolContext
 }
 
 export async function verifyChanges(context: ToolContext) {
+  if (context.delivery?.required.skipTests) return;
   const rule = context.profile?.active().findLast(item => item.kind === 'test');
   if (!rule) return;
   const [command, ...args] = testCommand(rule, context);

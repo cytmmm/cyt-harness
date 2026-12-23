@@ -1,3 +1,5 @@
+import { modeOf } from './tools/commandPolicy.js';
+import { failureAdvice } from './agent/evidence.js';
 import { SkippedTool } from './agent/schedule.js';
 import { experience } from './agent/experience.js';
 import { projectInfo } from './agent/project.js';
@@ -239,8 +241,17 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
         session.resumeDelivery = undefined;
       }
       delivery.update('核对任务目标');
-      if (delivery.enabled) messages.push(contextMessage('notice', '任务计划和验收要求。根据实际进度用 todoWrite 调整。可独立的只读查询同轮并发，写入后再验证。' +
+      if (delivery.enabled) messages.push(contextMessage('notice', '按用户要求的可观察结果验收。优先检查指定文件。可独立的只读查询同轮并发，写入后再验证。' +
+        (activeTools.includes('executeCommand') && !delivery.required.skipTests ? '修复先复现，再核对同一用例，保留原断言。' : '') +
+        (activeTools.includes('todoWrite') ? '根据实际进度用 todoWrite 调整计划。' : '') +
         JSON.stringify({ plan: delivery.snapshot().plan, criteria: delivery.required })));
+      if ((delivery.enabled || delivery.required.readOnly) && activeTools.includes('executeCommand') && modeOf(context) === 'strict') {
+        messages.push(contextMessage('notice', '仅允许以下完整命令，参数逐项匹配。不得自行拼接参数。查看文件用文件工具。' + JSON.stringify(options.commands ?? [])));
+      }
+      if (delivery.enabled && !activeTools.includes('executeCommand')) {
+        messages.push(contextMessage('notice', '当前没有命令执行权限。只做允许的改动，回读确认内容后说明未运行检查，不能宣称测试通过。'));
+      }
+      if (delivery.required.readOnly) messages.push(contextMessage('notice', '只读评审。先查看指定文件，依据实际内容回答。可选文件不存在时继续检查现有证据。'));
       if (lessonProfile) {
         if (delivery.enabled && options.checkpoints) {
           const records = experience(options.checkpoints, context, goal);
@@ -359,27 +370,39 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       }
       const reason = part.error instanceof Error ? part.error.message : String(part.error);
       checkpoint?.note('失败定位', diagnosis(reason));
+      checkpoint?.note('失败原因', reason);
       base.notify?.('失败定位 · ' + diagnosis(reason));
       if (part.error instanceof SkippedTool) {
         adjustments.push(reason);
         continue;
       }
       const check = part.error instanceof CheckFailure;
-      const fixable = delivery.enabled && (
+      const readPath = part.toolName === 'readFile' && typeof part.input === 'object' && part.input &&
+        'path' in part.input ? String(part.input.path) : undefined;
+      const directoryRead = !!readPath && reason === '请指定文件路径';
+      const optionalRead = (delivery.enabled || delivery.required.readOnly) && readPath &&
+        (directoryRead || (part.error as NodeJS.ErrnoException)?.code === 'ENOENT' && !goal.includes(readPath));
+      const wrongCommand = part.toolName === 'executeCommand' && reason.startsWith('严格模式下命令或参数未获授权') &&
+        !!options.commands?.length && delivery.enabled;
+      const fixable = optionalRead || wrongCommand || delivery.enabled && (
         (part.toolName === 'editFile' && reason === '原文必须唯一匹配') ||
         (['editFile','readFile','listDirectory'].includes(part.toolName) && (part.error as NodeJS.ErrnoException)?.code === 'ENOENT') ||
         (part.toolName === 'writeFile' && (part.error as NodeJS.ErrnoException)?.code === 'EEXIST'));
       if (!fixable && !check) throw new Error(part.toolName + ' 调用失败，' + reason);
       const failed = check ? 'executeCommand' : part.toolName;
       delivery.recovery(failed, check ? (part.error as CheckFailure).argv : part.input, reason);
-      const adjustment = check ? (part.toolName === 'executeCommand' ? '' : '写入已生效，禁止重复追加。') +
-        '查看失败信息，定位原因，修复后复验同一命令。' : '先检索目录和最新原文，换用正确路径或唯一匹配再操作。';
+      if (optionalRead) delivery.succeeded(part.toolName, part.input);
+      const adjustment = wrongCommand ? '该命令未执行。只能选择已授权的完整命令 ' + JSON.stringify(options.commands) :
+        directoryRead ? 'readFile 只能读取文件。' + (activeTools.includes('listDirectory') ?
+          '先用 listDirectory 查看目录。' : '请直接读取任务中指定的文件 ' + delivery.required.targets.join('、')) :
+        optionalRead ? '可选文件不存在。不要重复读取，基于已找到的文件继续分析。' : check ? (part.toolName === 'executeCommand' ? '' : '写入已生效，禁止重复追加。') +
+        failureAdvice(part.error as CheckFailure) : '先检索目录和最新原文，换用正确路径或唯一匹配再操作。';
       adjustments.push(adjustment);
       checkpoint?.note('调整策略', adjustment);
       base.notify?.(adjustment);
     }
     for (const result of step.toolResults) {
-      delivery.succeeded(result.toolName);
+      delivery.succeeded(result.toolName, result.input);
       if (result.toolName === 'todoWrite') delivery.revised(session.todos.map(t => t.status + ' · ' + t.content));
       options.onTool?.(result.toolName, result.output);
       if (!/^(memory|team|cron|task|resultRead|compact|mcp__)/.test(result.toolName)) {
@@ -407,6 +430,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
     }
     signal?.throwIfAborted();
     delivery.verifyFiles();
+    delivery.prepare(allowed('executeCommand') ? options.commands ?? [] : [], !!options.parallelWorkspace);
     if (delivery.enabled && !options.parallelWorkspace && allowed('executeCommand') && (!delivery.required.change || delivery.files.size)) {
       for (const argv of delivery.pendingCommands(options.commands ?? [])) {
         if (!options.commands?.some(c => JSON.stringify(c) === JSON.stringify(argv))) continue;
@@ -416,8 +440,12 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
           checkpoint?.note('复验通过', argv.join(' '));
         } catch (error) {
           if (!(error instanceof CheckFailure)) throw error;
+          checkpoint?.note('失败原因', error.message);
           delivery.recovery('executeCommand', argv, error.message);
-          adjustments.push(argv.join(' ') + ' · ' + error.message);
+          const advice = failureAdvice(error);
+          checkpoint?.note('调整策略', advice);
+          base.notify?.(advice);
+          adjustments.push(argv.join(' ') + ' · ' + error.message, advice);
         }
       }
     }
@@ -442,8 +470,11 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
     signal?.throwIfAborted();
     await runHooks('stop', { answer, context });
     delivery.verifyFiles();
-    delivery.update(delivery.snapshot().checks.length ? '已核对验证记录' : '已回读文件，未运行验证命令');
-    if (role === 'parent' && actor === 'lead' && options.profile && allowed('loadSkill') && steps.length >= 2) {
+    delivery.finish();
+    const pending = delivery.needsEvidence && !options.parallelWorkspace;
+    const result = pending ? delivery.pendingSummary() : answer;
+    if (pending) history[history.length - 1] = { role: 'assistant', content: result };
+    if (!pending && role === 'parent' && actor === 'lead' && options.profile && allowed('loadSkill') && steps.length >= 2) {
       const body = '根据本次目标确定参数，按顺序完成以下步骤。每步检查实际结果，遵守当前授权。\n' +
         steps.map((name, i) => (i + 1) + '. ' + name + ' · ' +
           getAllBaseTools().find(tool => tool.name === name)!.description).join('\n');
@@ -453,7 +484,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
     session.messages = mapToolResults(history,
       ({ toolName }) => toolName === 'loadSkill' ? { type: 'text', value: '[技能正文按需重新加载]' } : undefined);
     session.turns++;
-    checkpoint?.persist(session, session.messages, true);
+    checkpoint?.persist(session, session.messages, !pending);
     if (delivery.enabled) {
       const report = delivery.snapshot();
       base.notify?.([report.stage, ...report.files, ...report.checks, report.impact.length + ' 处相关引用',
@@ -462,6 +493,6 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
     if (!candidate && session.turns % 10 === 0 && options.autoMemory !== false && allowed('memorySearch') && allowed('memoryRead') && allowed('memoryWrite')) {
       await consolidatePreferences(context);
     }
-    return answer;
+    return result;
   }
 }

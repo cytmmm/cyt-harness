@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
 import { Profile, publish } from './personal/profile.js';
 import { Router } from './personal/routing.js';
-import { builtins } from './tui/commands.js';
+import { builtins, common } from './tui/commands.js';
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const settings = z.strictObject({
@@ -24,10 +24,11 @@ const file = join(process.env.CYT_HOME || join(homedir(), '.cyt'), 'model.json')
 
 export function localHelp(command: string) {
   if (['-v', '--version', '/version'].includes(command)) return version;
-  if (['-h', '--help', '/help'].includes(command)) {
+  if (['-h', '--help', '/help', '/help all', '--help all'].includes(command)) {
     return ['CYT Harness ' + version, 'cyt [问题]    cyt init    cyt doctor    cyt resume 继续指令    cyt --version',
       '运行 cyt 进入交互模式。输入 / 浏览命令，使用 /resume auto 恢复上次进度。',
-      '示例  cyt /calc 1 + 2', ...builtins.map(item => item.value + '  ' + item.label)].join('\n');
+      '也可以直接说「继续上次任务」「刚才为什么失败」「刚才改了什么」「撤销刚才的修改」。',
+      '输入 / 后可按用途搜索，/help all 查看全部命令。', ...(command.endsWith(' all') ? builtins : common).map(item => item.value + '  ' + item.label)].join('\n');
   }
 }
 

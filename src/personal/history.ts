@@ -4,6 +4,7 @@ import type { Router } from './routing.js';
 import type { ToolContext } from '../tools/buildTool.js';
 
 export function status(run: Run) {
+  if (!run.progress.status && run.progress.delivery?.outcome === 'unverified') return '待验证';
   return run.progress.status ?? (run.progress.done ? '完成' : '未完成');
 }
 

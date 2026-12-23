@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { experience } from './agent/experience.js';
+import { conversation } from './agent/conversation.js';
 import { actions } from './agent/actions.js';
 import { storage } from './personal/storage.js';
 import { init, localHelp, loadSettings, doctor } from './setup.js';
@@ -73,6 +74,12 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
   const context = { ...options, profile, session: active, allowedTools: privateMode ? restricted : allowedTools, checkpoints,
     desktopProgress: (text: string) => controls.onEvent?.({ type: 'desktopProgress', text }),
     notify: (text: string) => controls.onEvent?.({ type: 'notice', text }) };
+  const shortcut = line.startsWith('/') ? undefined : await conversation(line, checkpoints, context);
+  if (shortcut?.answer !== undefined) return stripVTControlCharacters(redact(shortcut.answer));
+  if (shortcut?.resume) {
+    lastAutoRoute = undefined;
+    line = '继续完成上次任务，先核对已完成的操作。';
+  }
   const [command, action, id] = line.split(/\s+/);
   const argument = line.slice(command?.length ?? 0).trim();
   if (command === '/result') return stripVTControlCharacters(redact(await actions(argument, checkpoints, context)));
@@ -234,8 +241,14 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
     }
   }
   if (directAgent && !line.slice('/agent'.length).trim()) throw new Error('用法 /agent 任务说明');
-  const route = router.choose(line, directAgent || parallel ? undefined : lastAutoRoute,
+  const route = router.choose(shortcut?.goal ?? line, directAgent || parallel ? undefined : lastAutoRoute,
     controls.onEvent ? context.notify : console.warn);
+  if (shortcut?.resume) {
+    if (!!route.offline !== privateMode) throw new Error('模型模式变化，无法跨模式恢复任务');
+    await checkpoints.restore(shortcut.resume, context);
+    origins.set(active, shortcut.resume);
+    context.notify('继续任务 · ' + shortcut.goal);
+  }
   if (semantic && route.offline) throw new Error('私密请求不参与经验检索');
   if (parallel && route.offline) throw new Error('私密模式不支持平行世界');
   const requests: NonNullable<RecordRow['requests']> = [];
@@ -245,6 +258,7 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
   const runId = randomUUID();
   let recorded = false;
   let ok = false;
+  let unverified = false;
   function totals(entries: typeof requests) {
     let tokens = 0;
     let cost: number | null = 0;
@@ -292,6 +306,7 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
     meter,
     onEvent(event) {
       primary(event);
+      if (event.type === 'delivery') unverified = event.report.outcome === 'unverified';
       if (!parallel && !directAgent && event.type === 'request') {
         call.checkpoints?.note('请求模型', event.model);
       }
@@ -331,18 +346,24 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
       ok = true;
       return response;
     }
-    if (!directAgent && process.env.HARNESS_AUTOSAVE !== '0') call.checkpoints?.begin(input, runId, origins.get(call.session!));
+    if (!directAgent && process.env.HARNESS_AUTOSAVE !== '0') call.checkpoints?.begin(shortcut?.goal ?? input, runId, origins.get(call.session!));
     const answer = directAgent ? await runSubAgent(line.slice('/agent'.length).trim(), call) : await ask(line, call);
-    ok = true;
-    if (!route.offline && !directAgent) buddy(profile, 'done');
+    ok = !unverified;
+    if (!route.offline && !directAgent && !unverified) buddy(profile, 'done');
     if (!directAgent && router.mode === 'auto') lastAutoRoute = route.name;
     const { tokens, cost } = totals(requests);
     context.notify(['本次已返回用量', tokens === null ? '用量不全' : tokens + ' tokens',
       cost === null ? '未计价' : '估算 ¥' + cost.toFixed(6)].join(' · '));
     return answer;
+  } catch (error) {
+    unverified = false;
+    if (!parallel && !directAgent && !controls.signal?.aborted) {
+      call.checkpoints?.note('失败原因', redact(error instanceof Error ? error.message : String(error)));
+    }
+    throw error;
   } finally {
     if (!parallel && !directAgent && call.checkpoints?.recording) origins.delete(call.session!);
-    if (!parallel && !directAgent) call.checkpoints?.finish(ok ? undefined : controls.signal?.aborted ? '中断' : '失败');
+    if (!parallel && !directAgent) call.checkpoints?.finish(ok || unverified ? undefined : controls.signal?.aborted ? '中断' : '失败');
     record(requests);
     recorded = true;
   }
@@ -364,7 +385,7 @@ function describe(error: unknown) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const help = localHelp(args[0] ?? '');
+  const help = localHelp(args[1] === 'all' ? args.join(' ') : args[0] ?? '');
   if (help) return console.log(help);
   if (args[0] === 'init') return console.log(await init(args.slice(1)));
   if (args[0]?.startsWith('--')) throw new Error('未知选项，请运行 cyt --help');

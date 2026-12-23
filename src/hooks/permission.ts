@@ -1,3 +1,4 @@
+import { checkKind } from '../agent/acceptance.js';
 import { checkWrite } from '../personal/rules.js';
 import { planCommand, authorizeLaunch } from '../tools/commandPolicy.js';
 import type { PermissionRequest, ToolContext } from '../tools/buildTool.js';
@@ -41,6 +42,10 @@ export const permissionHook: ToolHook = {
       }
     }
     const command = tool.name === 'executeCommand' || tool.name === 'backgroundRun';
+    if (command && context.delivery?.required.skipTests) {
+      const request = input as { command: string; args?: string[] };
+      if (checkKind([request.command, ...request.args ?? []]) === 'test') throw new Error('本次任务禁止运行测试');
+    }
     const plan = command ? planCommand(input, context) : undefined;
     if (plan) {
       request.workspace = plan.workspace;
