@@ -2,6 +2,7 @@ import { estimateCost, type Prices } from './usage.js';
 import { createHash } from 'node:crypto';
 
 export type RunLimits = {
+  ledger?: { tokens: number; cost: number };
   maxSteps?: number;
   maxStaleSteps?: number;
   maxTokens?: number;
@@ -27,7 +28,7 @@ export function signature(value: unknown) {
   return createHash('sha256').update(stable).digest('hex');
 }
 
-// Each invocation owns its round counter and cumulative budget, including continuations.
+// Rounds are local. Requests within one task charge the same ledger.
 export function createRunLimits(options: RunLimits) {
   const batch = options.maxSteps ?? 100;
   const threshold = options.maxStaleSteps ?? 5;
@@ -42,13 +43,13 @@ export function createRunLimits(options: RunLimits) {
   if (maxCostCny !== undefined && (!Number.isFinite(maxCostCny) || maxCostCny <= 0)) {
     throw new Error('HARNESS_MAX_COST_CNY 必须为正数');
   }
-  let tokens = 0;
-  let cost = 0;
+  const ledger = options.ledger ?? { tokens: 0, cost: 0 };
   let limit = batch;
   let repeats = 0;
   const seen = new Set<string>();
 
   function checkBudget() {
+    const { tokens, cost } = ledger;
     if (maxTokens !== undefined && tokens >= maxTokens) throw new Error('已达到本次 Token 预算 · ' + tokens + ' / ' + maxTokens);
     if (maxCostCny !== undefined && cost >= maxCostCny) throw new Error('已达到本次费用预算 · ¥' + maxCostCny);
   }
@@ -66,10 +67,10 @@ export function createRunLimits(options: RunLimits) {
     record(model: string, input?: number, output?: number, cached?: number) {
       if (maxTokens === undefined && maxCostCny === undefined) return;
       if (input === undefined || output === undefined) throw new Error('模型未返回完整用量，无法核算本次预算');
-      tokens += input + output;
+      ledger.tokens += input + output;
       if (maxCostCny !== undefined) {
         const price = options.pricePerMillion!(model)!;
-        cost += estimateCost(price, input, output, cached)!;
+        ledger.cost += estimateCost(price, input, output, cached)!;
       }
     },
     async afterTools(round: number, results: { toolName: string; input: unknown; output: unknown }[]) {

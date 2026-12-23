@@ -61,7 +61,7 @@ test('命令行统计按输入加权，兼容旧统计，日志只存用量和�
   const env = { ...process.env, HARNESS_WORKSPACE: workspace, CYT_HOME: home, CYT_MODE: 'auto',
     CYT_MODELS: JSON.stringify({ default: config }) };
   const cli = input => promisify(execFile)(process.execPath, ['dist/cli.js', input], { env, timeout: 60000 });
-  assert.equal((await cli('test-private-marker')).stdout.trim(), '3');
+  assert.equal((await cli('计算 2+1 test-private-marker')).stdout.trim(), '3');
   assert.equal(requests.length, 2);
   const row = router.rows().at(-1);
   assert.equal(row.tokens, 1010);

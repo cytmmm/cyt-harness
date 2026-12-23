@@ -11,7 +11,11 @@ const todo = z.strictObject({
 export type Todo = z.infer<typeof todo>;
 
 export function createSession() {
-  return { todos: [] as Todo[], messages: [] as ModelMessage[], staleRounds: 0, turns: 0, scope: undefined as string | undefined, taskId: undefined as string | undefined };
+  return { resumeDelivery: undefined as {
+    report: import('../agent/acceptance.js').Report;
+    revisions: import('../personal/changes.js').Revision[];
+    pending: string[];
+  } | undefined, todos: [] as Todo[], messages: [] as ModelMessage[], staleRounds: 0, turns: 0, scope: undefined as string | undefined, taskId: undefined as string | undefined };
 }
 
 export type Session = ReturnType<typeof createSession>;

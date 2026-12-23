@@ -1,6 +1,7 @@
 import type { readUsage } from './usage.js';
 
 export type HarnessEvent =
+  | { type: 'delivery'; report: import('./agent/acceptance.js').Report }
   | { type: 'request'; model: string; contextBytes: number; contextBudget?: number; prefix: string }
   | { type: 'textDelta'; text: string }
   | { type: 'toolStart'; id: string; name: string; input: unknown }

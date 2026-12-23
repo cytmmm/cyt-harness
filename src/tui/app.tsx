@@ -123,6 +123,7 @@ function App(props: Props) {
   const [selection, setSelection] = useState(0);
   const [approval, setApproval] = useState<'no' | 'yes' | 'always'>('no');
   const [offset, setOffset] = useState(0);
+  const [delivery, setDelivery] = useState<import('../agent/acceptance.js').Report>();
   const [desktopStage, setDesktopStage] = useState('');
   const [active, setActive] = useState<Tool[]>([]);
   const pending = useRef<Decision[]>([]);
@@ -253,6 +254,7 @@ function App(props: Props) {
             setTokens(total => (total ?? 0) + event.tokens!);
           }
           break;
+        case 'delivery': setDelivery(event.report); break;
         case 'desktopProgress': setDesktopStage(event.text); break;
         case 'notice': append({ kind: 'notice', text: event.text }); break;
         case 'toolStart':
@@ -310,6 +312,7 @@ function App(props: Props) {
       }
       running.current = null;
       setDesktopStage('');
+      setDelivery(undefined);
       setStarted(0);
       setActive([]);
       setDraft('');
@@ -504,6 +507,10 @@ function App(props: Props) {
       allowedTools={privateMode ? !allowedTools || allowedTools.includes('todoWrite') ? privatePanelTools : noTools : allowedTools}/>}
     {!!draft && !current && <Box flexDirection="column" height={draftHeight} overflow="hidden" justifyContent="flex-end">
       <Box flexShrink={0}><Text>{clean(draft)}</Text></Box>
+    </Box>}
+    {!!started && !current && delivery && <Box flexDirection="column">
+      <Text color={lilac} wrap="truncate">{clean([delivery.stage, delivery.files.join('、'), ...delivery.checks].filter(Boolean).join(' · '))}</Text>
+      <Text dimColor wrap="truncate">{clean(delivery.plan.join(' → '))}</Text>
     </Box>}
     {!!started && !current && <Activity stage={desktopStage} start={started} tools={active} writing={!!draft} round={round}/>}
     {suggestion && <Box flexDirection="column" borderStyle="round" borderColor={gold} paddingX={1}>

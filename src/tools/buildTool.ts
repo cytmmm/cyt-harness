@@ -7,6 +7,7 @@ import type { Session } from './todoWrite.js';
 
 export type PermissionRequest = { name: string; input: unknown; workspace?: string; actor?: string; reason?: string; grantKey?: string; always?: { label: string; save(): void } };
 export type ToolContext = {
+  delivery?: import('../agent/acceptance.js').Delivery;
   actor?: string;
   runtime?: Runtime;
   profile?: Profile;

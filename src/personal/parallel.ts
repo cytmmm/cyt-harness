@@ -41,7 +41,7 @@ function summary(rows: Result[]) {
     (ranked.every(item => item.tokens > 0) ? 10 * Math.min(...ranked.map(item => item.tokens)) / r.tokens : 0) +
     10 * (1 + Math.min(...ranked.map(item => item.size))) / (1 + r.size);
   ranked.sort((a,b) => score(b) - score(a));
-  const review = ranked.length ? '推荐 ' + ranked[0]!.key + ' · 按测试通过、文件数、用量和文件体积评分 · ' +
+  const review = ranked.length && !ranked[0]?.verified ? '尚无通过测试的候选，暂不推荐' : ranked.length ? '推荐 ' + ranked[0]!.key + ' · 按测试通过、文件数、用量和文件体积评分 · ' +
     ranked.map(r => r.key + ' ' + score(r).toFixed(1)).join(' / ') : '没有可用方案';
   return ['平行世界 · A / B / C', review, ...rows.map(r => [
     r.key, strategies[r.key], r.files.length + ' 个文件', r.test, r.usage,
@@ -165,6 +165,7 @@ export async function runParallel(goal: string, ctx: Context, options: AskOption
   requireAccess(ctx);
   if (!goal) throw new Error(help);
   if (existsSync(file(ctx))) throw new Error('还有候选方案，请先选择或丢弃。\n' + help);
+  options = { ...options, ledger: options.ledger ?? { tokens: 0, cost: 0 } };
   const test = verification(ctx);
   const root = ctx.profile.root;
   const tools = ['listDirectory', 'readFile', 'glob', 'searchFiles', 'editFile', 'writeFile', 'resultRead', 'compact', 'todoWrite']

@@ -19,7 +19,11 @@ import { describeCommands } from './tools/commandPolicy.js';
 import { executeCommand } from './tools/executeCommand.js';
 import { createSession, editTodos, formatTodos, todoWrite } from './tools/todoWrite.js';
 
+import { scheduleTools } from './agent/schedule.js';
+import { projectInfo } from './agent/project.js';
+
 const baseTools = Object.freeze([
+  projectInfo,
   desktopControl, webSearch, webFetch, httpRequest, searchFiles,
   editFile, glob, calculate, currentTime, todoWrite, listDirectory, readFile, writeFile, executeCommand, subAgent, loadSkill,
   memoryWrite, memorySearch, memoryRead, resultRead, compactTool, ...runtimeTools,
@@ -59,6 +63,7 @@ export function createTools(context: ToolContext = {}): ToolSet {
     (item.name !== 'mcpConnect' || servers.length) &&
     (item !== compactTool || context.compact) &&
     (item !== subAgent || context.delegate) && (item !== loadSkill || skills.length));
+  const schedule = scheduleTools();
   const entries = available.sort(compareNames).map(item => {
     const { name, description } = item;
     let detail = description;
@@ -70,10 +75,10 @@ export function createTools(context: ToolContext = {}): ToolSet {
     return [name, tool({
       description: detail,
       inputSchema: 'json' in item ? jsonSchema(item.json) : item.schema,
-      execute: async (input: unknown) => {
+      execute: (input: unknown) => schedule(name, async () => {
         const output = await dispatchTool(name, input, context);
         return name === 'resultRead' ? output : storeLargeResult(output, context);
-      },
+      }),
     })] as const;
   });
   return Object.fromEntries(entries);

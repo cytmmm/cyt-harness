@@ -7,6 +7,7 @@ export const permissionHook: ToolHook = {
   name: 'checkPermission',
   run({ tool, input, context }) {
     if (!tool.checkPermission(context)) throw new Error('没有执行权限 · ' + tool.name);
+    if (context.delivery?.required.readOnly && ['writeFile', 'editFile'].includes(tool.name)) throw new Error('本次任务只读，禁止写入');
     checkWrite(tool.name, input, context);
     if (tool.name === 'memoryWrite' && context.candidate) throw new Error('候选偏好需要用户确认');
     const request: PermissionRequest = { name: tool.name, input, workspace: context.workspace, actor: context.actor };
@@ -23,9 +24,11 @@ export const permissionHook: ToolHook = {
         action === 'inspect' || action === 'list' ? '读取应用信息，模型调用时会将结果传给当前模型。' :
         '将在 Mac 上执行一次桌面操作。';
     }
+    const path = (input as { path?: string } | null)?.path;
+    const uncertain = context.delivery?.needsConfirmation(tool.name, path);
     const decision = context.permission ? context.permission(request) : 'allow';
     if (decision !== 'allow' && decision !== 'ask') throw new Error('没有执行权限 · ' + tool.name);
-    if (confirmDesktop && action !== 'draft' && action !== 'watch' && decision === 'allow' && context.profile) {
+    if (!uncertain && confirmDesktop && action !== 'draft' && action !== 'watch' && decision === 'allow' && context.profile) {
       const profile = context.profile;
       const app = action === 'list' ? null : (input as { app?: unknown } | null)?.app;
       if (app === null || (typeof app === 'string' && app.trim())) {
@@ -50,7 +53,11 @@ export const permissionHook: ToolHook = {
       if (allowed === true && plan) authorizeLaunch(context, plan);
       return allowed;
     }
-    if (decision === 'allow' && !plan?.reason && !writes && !confirmDesktop) return authorize(true);
+    if (uncertain) {
+      delete request.grantKey;
+      request.reason = '中断时此操作的结果不确定。核对当前状态后确认是否再次执行。' + (request.reason ?? '');
+    }
+    if (!uncertain && decision === 'allow' && !plan?.reason && !writes && !confirmDesktop) return authorize(true);
     if (!context.approve) throw new Error('需要用户确认 · ' + tool.name + (command ? '，请在交互终端审批或配置 HARNESS_COMMANDS' : ''));
     const allowed = context.approve(request);
     return allowed instanceof Promise ? allowed.then(authorize) : authorize(allowed);
