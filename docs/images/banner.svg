@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="228" viewBox="0 0 1200 228" role="img" aria-labelledby="title desc">
+  <title id="title">CYT Harness</title>
+  <desc id="desc">终端提示符旁的任务时间轴分为三条路径，汇合在像素猫小墨身边。</desc>
+  <defs>
+    <linearGradient id="night" x2="1" y2="0.3">
+      <stop stop-color="#101724"/>
+      <stop offset="1" stop-color="#1b2240"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1.4" fill="#9ba9df" opacity=".18"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="228" rx="20" fill="url(#night)"/>
+  <rect x="650" y="12" width="530" height="204" fill="url(#grid)"/>
+  <g font-family="Menlo, Consolas, monospace">
+    <text x="60" y="60" fill="#a6b6cf" font-size="18" letter-spacing="3">TERMINAL CODING AGENT</text>
+    <path d="M66 107l25 24-25 24" fill="none" stroke="#54e1c5" stroke-width="11"/>
+    <text x="118" y="162" font-size="84" font-weight="bold" letter-spacing="-4" fill="#eef4ff"><tspan fill="#54e1c5">CYT</tspan> Harness<tspan fill="#b6a5ff">_</tspan></text>
+  </g>
+  <g fill="#171f35" stroke-width="4">
+    <path d="M780 114c38 0 32-60 76-60h68c44 0 38 60 76 60" fill="none" stroke="#b6a5ff"/>
+    <path d="M780 114c38 0 32 60 76 60h68c44 0 38-60 76-60" fill="none" stroke="#ffbd77"/>
+    <path d="M724 114h334" stroke="#54e1c5"/>
+    <g stroke="#54e1c5">
+      <circle cx="780" cy="114" r="9"/>
+      <circle cx="1000" cy="114" r="9"/>
+    </g>
+    <circle cx="890" cy="54" r="9" stroke="#b6a5ff"/>
+    <circle cx="890" cy="174" r="9" stroke="#ffbd77"/>
+    <path d="M890 99l15 15-15 15-15-15z" stroke="#54e1c5" fill="#54e1c5"/>
+  </g>
+  <g transform="translate(1040 70) scale(6)">
+    <path fill="#54e1c5" d="M1 0h2v1h1v1h1v1h6V2h1V1h1V0h2v6h1v6h-1v1h-1v1H2v-1H1v-1H0V6h1z"/>
+    <path fill="#142039" d="M2 3h1v1h1v1h8V4h1V3h1v4h1v4h-1v1h-1v1H3v-1H2v-1H1V7h1z"/>
+    <path fill="#effbff" d="M4 7h1v2H4zM11 7h1v2h-1zM7 9h2v1H7zM6 10h1v1H6zM9 10h1v1H9z"/>
+    <path fill="#ffacaa" d="M2 9h2v1H2zM12 9h2v1h-2z"/>
+  </g>
+  <path fill="#ffcd87" d="M1006 31l3 11 11 3-11 3-3 11-3-11-11-3 11-3z"/>
+  <path fill="#b6a5ff" d="M1135 160l2 8 8 2-8 2-2 8-2-8-8-2 8-2z"/>
+</svg>
