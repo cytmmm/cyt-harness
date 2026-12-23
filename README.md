@@ -239,7 +239,7 @@ try {
 - `backgroundRun` 异步运行允许的命令，`backgroundStatus` 查询完整输出。`cronCreate`、`cronList` 和 `cronDelete` 管理本机时区五段 cron 提醒。`persistent=true` 可跨重启保存，错过多次时合并为一次通知。交互模式空闲时显示通知并加入会话，模型运行中在下一轮读取。单次调用退出时关闭队友、后台进程和连接。
 - `HARNESS_MCP_SERVERS` 接受 JSON，如 `{"math":{"command":"node","args":["test-support/mcp-server.mjs"]}}`，也可用 `{"service":{"url":"https://example.org/mcp"}}` 配置 Streamable HTTP。只配置可信服务，stdio 会启动指定程序。调用 `mcpConnect` 后下一轮可使用 `mcp__math__square` 等工具。设置白名单时连接工具和远程工具都需要授权。
 
-`npm test` 编译并运行测试，单项超时 60 秒。模型协议使用本地响应样本，命令、临时 Git 仓库、SQLite 和 stdio MCP 服务实际运行。
+`npm test` 编译并运行测试，每条用例独立计时 60 秒。新增测试从 `test-support/case.mjs` 导入 `test`，同一文件中的用例各自拥有完整的执行时间。模型协议使用本地响应样本，命令、临时 Git 仓库、SQLite 和 stdio MCP 服务实际运行。
 
 ## 运行中补充要求与回顾任务
 

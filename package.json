@@ -14,7 +14,7 @@
   "scripts": {
     "build": "tsc",
     "start": "node --env-file-if-exists=.env dist/cli.js",
-    "test": "npm run build && node --test --test-timeout=60000",
+    "test": "npm run build && node --test",
     "prepack": "npm run build",
     "verify:package": "node scripts/verify-package.mjs",
     "check:secrets": "node scripts/check-secrets.mjs"

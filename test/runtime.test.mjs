@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import test from 'node:test';
+import test from '../test-support/case.mjs';
 import { ask, Runtime, createSession, dispatchTool, registerHook } from '../dist/index.js';
 import { fixture, temporaryWorkspace, toolRequest } from '../test-support/fixture.mjs';
 
