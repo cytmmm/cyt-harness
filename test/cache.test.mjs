@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test from '../test-support/case.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ask, createSession, dispatchTool, Profile, Router } from '../dist/index.js';

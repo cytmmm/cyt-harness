@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import test from 'node:test';
+import test from '../test-support/case.mjs';
 import { ask, configuredModel, createSession, dispatchTool, getAllBaseTools, registerHook, runCommand, runSubAgent } from '../dist/index.js';
 
 test('截断时先扩大输出，再保留已生成文字续写，截断的工具不执行', async t => {

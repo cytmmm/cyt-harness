@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test from '../test-support/case.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';

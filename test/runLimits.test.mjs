@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test from '../test-support/case.mjs';
 import assert from 'node:assert/strict';
 import { ask, createSession, dispatchTool } from '../dist/index.js';
 import { createRunLimits, runSettings } from '../dist/runLimits.js';
