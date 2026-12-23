@@ -1,5 +1,6 @@
 import { cacheLabel } from '../usage.js';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendUsage, readUsageLog, recentFailures, type RecordRow } from './usageLog.js';
+export type { RecordRow } from './usageLog.js';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { Profile } from './profile.js';
@@ -11,17 +12,6 @@ const configSchema = z.record(z.string().regex(/^[\w-]+$/), z.strictObject({
   keyEnv: z.string().regex(/^[A-Za-z_]\w*$/).optional(),
   input: z.number().nonnegative().optional(), cachedInput: z.number().nonnegative().optional(), output: z.number().nonnegative().optional(),
 }));
-const recordSchema = z.object({
-  runId: z.uuid().optional(), supplement: z.boolean().optional(),
-  name: z.string(), category: z.string(), ok: z.boolean(), ms: z.number(),
-  tokens: z.number().nullable(), cost: z.number().nullable(),
-  requests: z.array(z.object({
-    source: z.string().optional(), model: z.string(), systemHash: z.string(), toolsHash: z.string(), compacted: z.boolean(),
-    input: z.int().nonnegative().optional(), output: z.int().nonnegative().optional(),
-    cached: z.int().nonnegative().optional(), missed: z.int().nonnegative().optional(),
-  })).optional(),
-});
-export type RecordRow = z.infer<typeof recordSchema>;
 type Config = z.infer<typeof configSchema>[string];
 
 export function category(prompt: string) {
@@ -63,27 +53,15 @@ export class Router {
     this.custom = next === 'custom' ? name : '';
   }
 
+  private get logPath() { return join(this.profile.project, 'usage.jsonl'); }
+
   rows() {
-    const path = join(this.profile.project, 'usage.jsonl');
-    if (!existsSync(path)) return [];
-    const rows: RecordRow[] = [];
-    const runs = new Map<string, RecordRow>();
-    for (const line of readFileSync(path, 'utf8').split('\n').filter(Boolean)) {
-      const row = recordSchema.parse(JSON.parse(line));
-      const parent = row.runId && runs.get(row.runId);
-      if (row.supplement && parent) {
-        parent.requests?.push(...(row.requests ?? []));
-        parent.tokens = parent.tokens === null || row.tokens === null ? null : parent.tokens + row.tokens;
-        parent.cost = parent.cost === null || row.cost === null ? null : parent.cost + row.cost;
-      } else {
-        rows.push(row);
-        if (row.runId) runs.set(row.runId, row);
-      }
-    }
+    const { rows, warning } = readUsageLog(this.logPath);
+    if (warning) console.warn(warning);
     return rows;
   }
 
-  choose(prompt: string, previous?: string) {
+  choose(prompt: string, previous?: string, warn: (message: string) => void = console.warn) {
     const kind = category(prompt);
     let name = this.mode === 'custom' ? this.custom : this.mode;
     if (kind === 'private') name = 'private';
@@ -92,8 +70,7 @@ export class Router {
       name = kind === 'default' && followUp && (previous === 'quality' || previous === 'economy')
         ? previous : kind;
       if (!Object.hasOwn(this.models, name)) name = 'default';
-      const recent = this.rows().filter(row => row.category === kind).slice(-2);
-      if (recent.length === 2 && recent.every(row => row.name === name && !row.ok)) {
+      if (recentFailures(this.logPath, kind, name, warn)) {
         const alternative = name === 'quality' ? 'default' : 'quality';
         if (this.models[alternative]) name = alternative;
       }
@@ -125,18 +102,19 @@ export class Router {
   }
 
   record(row: RecordRow) {
-    appendFileSync(join(this.profile.folder('project', true), 'usage.jsonl'),
-      JSON.stringify(recordSchema.parse(row)) + '\n', { mode: 0o600 });
+    this.profile.folder('project', true);
+    appendUsage(this.logPath, row);
   }
 
   stats() {
     const groups = new Map<string, RecordRow[]>();
-    for (const row of this.rows()) {
+    const { rows, warning } = readUsageLog(this.logPath);
+    for (const row of rows) {
       const key = row.name + ' · ' + row.category;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key)!.push(row);
     }
-    return [...groups].map(([key, rows]) => {
+    const summary = [...groups].map(([key, rows]) => {
       const sum = (field: 'ms' | 'cost' | 'tokens') => rows.reduce((n, row) => n + (row[field] ?? 0), 0);
       const cost = rows.some(r => r.cost === null) ? '未计价' : '估算 ¥' + sum('cost').toFixed(6);
       const tokens = rows.some(r => r.tokens === null) ? '用量不全' : sum('tokens') + ' tokens';
@@ -159,5 +137,6 @@ export class Router {
       return [key, '完成 ' + rows.filter(r => r.ok).length + '/' + rows.length,
         Math.round(sum('ms') / rows.length) + ' ms', tokens, cache, cost].join(' · ');
     }).join('\n') || '暂无模型统计';
+    return [warning, summary].filter(Boolean).join('\n');
   }
 }

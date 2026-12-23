@@ -1,4 +1,4 @@
-import { contextMessage } from './context.js';
+import { contextKind, contextMessage } from './context.js';
 import { readUsage } from './usage.js';
 import { signature, type createRunLimits } from './runLimits.js';
 import { collectStream } from './stream.js';
@@ -15,6 +15,7 @@ export type RecoveryOptions = {
   contextTokens?: number;
   signal?: AbortSignal;
   continuation: () => string;
+  onCompact?: () => void;
   compact?: (input: { messages: ModelMessage[]; reactive: boolean }) =>
     Promise<{ messages: ModelMessage[] } | undefined>;
 };
@@ -115,6 +116,7 @@ export function createRecovery(options: RecoveryOptions) {
             throw new Error('上下文超限，缺少可压缩记录，已停止重试', { cause: error });
           }
           messages = reduced.messages;
+          options.onCompact?.();
           state.compacted = true;
           continue;
         }
@@ -131,4 +133,17 @@ export function createRecovery(options: RecoveryOptions) {
       }
     }
   };
+}
+
+// 续写请求中的片段和提示只供模型接着生成。完成后以一条完整回答进入会话。
+export function completedTurn(messages: ModelMessage[], prefix: string, text: string) {
+  let end = messages.length;
+  while (prefix && end >= 2 && contextKind(messages[end - 1]!) === 'continuation' &&
+    messages[end - 2]?.role === 'assistant') {
+    end -= 2;
+  }
+  const answer = (prefix + text).trim();
+  const history = messages.slice(0, end);
+  history.push({ role: 'assistant', content: answer });
+  return { answer, history };
 }

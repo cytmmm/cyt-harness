@@ -194,7 +194,8 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
     }
   }
   if (directAgent && !line.slice('/agent'.length).trim()) throw new Error('用法 /agent 任务说明');
-  const route = router.choose(line, directAgent || parallel ? undefined : lastAutoRoute);
+  const route = router.choose(line, directAgent || parallel ? undefined : lastAutoRoute,
+    controls.onEvent ? context.notify : console.warn);
   if (semantic && route.offline) throw new Error('私密请求不参与经验检索');
   if (parallel && route.offline) throw new Error('私密模式不支持平行世界');
   const requests: NonNullable<RecordRow['requests']> = [];

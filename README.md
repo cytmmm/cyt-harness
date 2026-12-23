@@ -251,6 +251,8 @@ cyt /calc 1 + 2
 <details>
 <summary><strong>自动路由、模型别名、价格与私密模式</strong></summary>
 
+自动选模型时，CYT 从最新记录往前查找同类请求。遇到损坏的用量记录会提示并跳过，保留原文。用 `/stats` 查看 `usage.jsonl` 中的损坏行号，统计只计入有效记录。
+
 `/model` 查看已配置别名，`/model auto` 按关键词选择模型。分类、摘要和翻译倾向 `economy`，设计、推理和审查倾向 `quality`。“继续”“按这个”等无新分类的追问会沿用上一次成功的 quality 或 economy 路由。缺少对应配置时使用默认模型，同类连续两次失败后尝试其他已配置模型。可用 `/model economy`、`/model quality` 或 `/model custom 别名` 固定选择。`CYT_MODE` 和 `CYT_MODEL` 指定启动模式和自定义别名。
 
 `CYT_MODELS` 接受 JSON。例如下面配置本机服务和一个兼容地址。`keyEnv` 指向密钥环境变量。`input` 和 `output` 是每百万输入和输出 token 的人民币单价，需根据服务商价格填写。可选 `cachedInput` 指定每百万缓存命中输入 Token 的人民币单价。缺少缓存单价或命中数据时按普通输入单价估算。预算和统计都计入主请求的截断重试，缺少输入或输出价格时显示未计价。项目的 `usage.jsonl` 按请求保存模型、系统指令与工具定义的哈希、压缩标记和用量。`/stats` 按模型别名和任务类别汇总，缺失缓存统计显示 —，真实零命中显示 0.0%。
@@ -355,6 +357,8 @@ cyt /calc 1 + 2
 
 <details>
 <summary><strong>检查点、自动保存与数据清理</strong></summary>
+
+手动恢复中断后，可再次执行同一条 `/checkpoint restore 名称`。CYT 会跳过已恢复的文件和已删除的新文件，只列出剩余差异供确认。遇到与原文和记录结果都不一致的文件时，会先报告冲突。全部文件处理成功后才切换对话和待办。
 
 `/checkpoint before` 保存会话、待办和任务编号，随后在当前进程中跟踪主工作区的文件写入和编辑。`/checkpoint show before` 查看关联文件。`/resume before` 仅恢复会话，`/checkpoint restore before` 需要确认后才恢复文件，检查点之后新建的文件会被删除。发现外部改动时停止。文件逐项恢复，不提供跨文件事务，外部命令、子任务、工作树及远程操作不在恢复范围内。`Esc` 可中断当前请求，随后输入新的指令接管任务。
 
