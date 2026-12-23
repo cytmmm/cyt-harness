@@ -4,7 +4,7 @@ import {
 } from 'ai';
 import type { Emit } from './events.js';
 import { guarded } from './recovery.js';
-import { contextKind } from './context.js';
+import { contextKind, contextMessage } from './context.js';
 import { assemblePrompt } from './prompt.js';
 
 type Options = {
@@ -72,6 +72,23 @@ function summaryInput(messages: ModelMessage[]) {
       if (part.type === 'tool-result') return { name: part.toolName, output: part.output };
     }).filter(value => value !== undefined),
   }));
+}
+
+// A summary can omit an already committed append. Keep a machine-derived
+// receipt alongside it, without copying file bodies into the summary.
+function writingHistory(messages: ModelMessage[]) {
+  const operations = [];
+  for (const message of messages) {
+    if (message.role !== 'assistant' || typeof message.content === 'string') continue;
+    for (const call of message.content) {
+      if (call.type !== 'tool-call' || !['writeFile', 'editFile'].includes(call.toolName)) continue;
+      const input = call.input;
+      if (!input || typeof input !== 'object' || !('path' in input) || typeof input.path !== 'string') continue;
+      const mode = call.toolName === 'editFile' ? 'edit' : 'mode' in input ? input.mode : 'create';
+      operations.push([input.path, mode]);
+    }
+  }
+  return operations;
 }
 
 export function createCompactor({ limits, model, signal, onEvent, archive, promptFile, contextBytes = 65536 }: Options) {
@@ -147,6 +164,9 @@ export function createCompactor({ limits, model, signal, onEvent, archive, promp
     }
     const summary = createSummaryMessage(summaryLabel + '\n' + result.text.trim());
     keep.splice(insertAt, 0, summary);
+    const writes = writingHistory(older);
+    if (writes.length) keep.splice(insertAt + 1, 0, contextMessage('notice',
+      '已尝试的写入，先回读现场，禁止直接重复追加。' + JSON.stringify(writes)));
     const finalSize = bytes(keep);
     if (finalSize >= size) {
       return checked(trimmed, messages, archive);

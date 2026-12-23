@@ -1,5 +1,6 @@
 import type { Checkpoints, Run } from '../personal/checkpoint.js';
 import type { ToolContext } from '../tools/buildTool.js';
+import { status } from '../personal/history.js';
 import { actions } from './actions.js';
 
 function explain(run: Run) {
@@ -7,8 +8,9 @@ function explain(run: Run) {
   const lastError = log.findLast(item => item.label === '失败原因');
   const reason = lastError?.details ?? log.findLast(item => item.label === '失败定位')?.details;
   const strategy = log.findLast(item => item.label === '调整策略')?.details;
-  return [goal, done ? '任务已结束' : '任务未完成', reason ?? '没有记录到具体错误',
-    ...delivery?.checks ?? [], ...delivery?.missing ?? [], strategy, done ? '' : '可直接说「继续上次任务」'].filter(Boolean).join('\n');
+  return [goal, status(run), reason ?? (delivery?.gaps.length ? undefined : '没有记录到具体错误'),
+    ...delivery?.checks ?? [], ...delivery?.missing ?? [], ...delivery?.gaps ?? [], strategy,
+    done ? '' : '可直接说「继续上次任务」'].filter(Boolean).join('\n');
 }
 
 export async function conversation(input: string, history: Checkpoints, ctx: ToolContext) {

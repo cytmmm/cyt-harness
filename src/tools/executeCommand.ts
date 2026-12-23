@@ -1,8 +1,12 @@
 import { CheckFailure, checkKind, emptySuite } from '../agent/acceptance.js';
 import { execFile } from 'node:child_process';
+import { inspectCopy } from './inspection.js';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import { buildTool } from './buildTool.js';
+import { testSources } from '../agent/testSources.js';
+import { permits, sensitivePath } from '../agent/projectFiles.js';
+import { watchCommand } from './commandChanges.js';
 import { commandSchema, processOptions, takeCommand } from './commandPolicy.js';
 
 const run = promisify(execFile);
@@ -19,21 +23,52 @@ export const executeCommand = buildTool({
     if (!Number.isSafeInteger(timeout) || timeout < 0 || timeout > 2_147_483_647) {
       throw new Error('HARNESS_COMMAND_TIMEOUT_MS 须为 0 至 2147483647 的整数，0 表示禁用超时');
     }
+    context.delivery?.beforeCommand(argv);
+    const tests = (context.delivery?.contract || context.boundaryTests) && program !== 'docker' && checkKind(argv) === 'test'
+      ? testSources({ ...context, workspace }, argv) : [];
+    const sources = context.boundaryTests && tests.length && argv[0]==='node' && argv[1]==='--test' && tests.length===argv.length-2
+      ? context.delivery?.boundarySources(path=>!sensitivePath(path) && permits(context,'readFile',{path}),
+        path=>permits(context,'boundaryTests',{path})) : undefined;
+    const coverage = checkKind(argv) === 'test' && program !== 'docker' ? context.delivery?.coverage(workspace, argv,
+      path => !sensitivePath(path) && permits(context, 'readFile', { path })) : undefined;
+    const copy = context.delivery?.required.readOnly && program!=='docker' ? inspectCopy(workspace,context) : undefined;
     try {
-      const options = processOptions(workspace);
+      const options = processOptions(copy?.root ?? workspace);
+      if (coverage) Object.assign(options.env, coverage.env);
       if (program === 'gh' && args.length === 6 && args[0] === 'run' && args[1] === 'list' &&
           args[2] === '--commit' && /^[a-f0-9]{40,64}$/.test(args[3]!) &&
           args[4] === '--json' && args[5] === 'workflowName,status,conclusion,url') {
         Object.assign(options.env, { HOME: homedir(), GH_CONFIG_DIR: process.env.GH_CONFIG_DIR, GH_PROMPT_DISABLED: '1' });
       }
-      const task = run(program, args, {
-        ...options, encoding: 'utf8', timeout, signal: context.signal,
-      });
-      task.child.stdin?.end();
-      const { stdout, stderr } = await task;
-      context.delivery?.record(argv, true, revision, stdout + '\n' + stderr);
-      if (checkKind(argv) === 'test' && emptySuite(stdout + '\n' + stderr)) throw new CheckFailure(argv, 0, stdout + stderr);
-      return { exitCode: 0, stdout, stderr };
+      const finish = copy ? undefined : watchCommand(workspace, context, '前台命令');
+      let closed: Promise<void> | undefined;
+      let changes;
+      let result;
+      try {
+        const task = run(program, args, {
+          ...options, encoding: 'utf8', timeout, signal: context.signal,
+        });
+        // AbortError may reject the promise before the child finishes its signal handler.
+        if (finish) closed = new Promise<void>(resolve => task.child.once('close', () => resolve()));
+        task.child.stdin?.end();
+        result = await task;
+      } finally {
+        if (closed) await closed;
+        changes = finish?.(!!closed);
+      }
+      const { stdout, stderr } = result;
+      // Keep only literal script invocations. Inline code, options and extra arguments may contain private data.
+      const script = args[0];
+      const interpreter = program === process.execPath ? 'node' : program;
+      if (changes && args.length === 1 && (interpreter === 'node' || interpreter === 'python' || interpreter === 'python3') &&
+          script && /^(?!-)[\w./-]+\.(?:[cm]?js|py)$/.test(script) && !sensitivePath(script) &&
+          !script.startsWith('/') && permits(context, 'readFile', { path: script })) {
+        context.delivery?.recordScript(interpreter, script, changes);
+      }
+      const details = coverage && 'details' in coverage ? coverage.details() : undefined;
+      context.delivery?.record(argv, true, revision, stdout + '\n' + stderr, details?.matches ?? coverage?.matches(), tests, details?.partial, sources);
+      if (checkKind(argv) === 'test' && emptySuite(stdout + '\n' + stderr, argv)) throw new CheckFailure(argv, 0, stdout + stderr);
+      return { exitCode: 0, stdout, stderr, ...(changes && { changes }) };
     } catch (error) {
       context.signal?.throwIfAborted();
       const failure = error as NodeJS.ErrnoException & { signal?: string; stderr?: string; stdout?: string; killed?: boolean };
@@ -45,6 +80,9 @@ export const executeCommand = buildTool({
       }
       if (typeof failure.code !== 'number' && !failure.signal) throw error;
       throw new Error('进程失败 · ' + (failure.signal ?? failure.code) + '\n' + failure.stderr + failure.stdout);
+    } finally {
+      copy?.close();
+      coverage?.close();
     }
   },
 });

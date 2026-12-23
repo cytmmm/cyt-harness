@@ -11,8 +11,14 @@ export type ToolContext = {
   actor?: string;
   runtime?: Runtime;
   profile?: Profile;
-  checkpoints?: Pick<Checkpoints, 'tracking' | 'check' | 'record'> & { readonly recording?: boolean };
+  checkpoints?: Pick<Checkpoints, 'tracking' | 'check'> & {
+    readonly recording?: boolean;
+    bindChanges?: Checkpoints['bindChanges'];
+    record(workspace: string, path: string, before: string | null, after: string | null,
+      mode?: 'create' | 'overwrite' | 'append' | 'editFile' | 'command'): void;
+  };
   allowTestCommand?: boolean;
+  boundaryTests?: boolean;
   restoring?: { expected: string; remove: boolean };
   candidate?: boolean;
   desktopProgress?: (text: string) => void;

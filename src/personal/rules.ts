@@ -1,3 +1,4 @@
+import { checkKind } from '../agent/checks.js';
 import { posix } from 'node:path';
 import type { ToolContext } from '../tools/buildTool.js';
 import type { Candidate } from './profile.js';
@@ -18,7 +19,7 @@ export function checkWrite(name: string, input: unknown, ctx: ToolContext) {
 
 export function allowedTests(context: ToolContext) {
   return (context.commands ?? []).filter(argv =>
-    argv.every(arg => !/\s/.test(arg)) && /^(npm|pnpm|yarn|bun) (run )?test$|^node --test$/.test(argv.join(' ')));
+    argv.every(arg => !/\s/.test(arg)) && checkKind(argv) === 'test');
 }
 
 export function testCommand(rule: Pick<Candidate, 'value'>, context: ToolContext) {

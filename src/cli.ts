@@ -3,7 +3,8 @@ import { experience } from './agent/experience.js';
 import { conversation } from './agent/conversation.js';
 import { actions } from './agent/actions.js';
 import { storage } from './personal/storage.js';
-import { init, localHelp, loadSettings, doctor } from './setup.js';
+import { init, localHelp, loadSettings, doctor, onboarding } from './setup.js';
+import { projectOptions, projectStatus, resetProject } from './projectSetup.js';
 import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import type { Emit } from './events.js';
@@ -35,6 +36,9 @@ let regular: Checkpoints;
 let local: Checkpoints;
 
 let executionMode: 'auto' | 'strict' | 'trusted' | undefined;
+let terminalSession = false;
+const configuredCommands = () => process.env.HARNESS_COMMANDS === undefined ? undefined :
+  commandList.parse(JSON.parse(process.env.HARNESS_COMMANDS));
 const allowedTools = process.env.HARNESS_ALLOWED_TOOLS?.split(',').map(name => name.trim()).filter(Boolean);
 const restricted = ['calculate', 'currentTime', 'todoWrite', 'listDirectory', 'readFile', 'glob', 'searchFiles', 'resultRead', 'compact']
   .filter(name => !allowedTools || allowedTools.includes(name));
@@ -45,7 +49,7 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
   let line = input.trim();
   const help = localHelp(line);
   if (help) return help;
-  if (line === '/doctor') return doctor(profile, router);
+  if (/^\/doctor(?:\s|$)/.test(line)) return doctor(profile, router, line.split(/\s+/).slice(1), controls.signal);
   const options: AskOptions = {
     runtime, profile, ...controls,
     permission({ name, input }) {
@@ -65,8 +69,7 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
     commandMode: executionMode,
     buildImage: process.env.HARNESS_BUILD_IMAGE,
     commandTimeoutMs: process.env.HARNESS_COMMAND_TIMEOUT_MS === undefined ? undefined : Number(process.env.HARNESS_COMMAND_TIMEOUT_MS),
-    commands: process.env.HARNESS_COMMANDS === undefined
-      ? undefined : commandList.parse(JSON.parse(process.env.HARNESS_COMMANDS)),
+    commands: configuredCommands(),
   };
   const privateMode = router.mode === 'private' || (router.mode === 'custom' && router.custom === 'private');
   const active = privateMode ? privateSession : session;
@@ -193,6 +196,8 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
     return JSON.stringify(await dispatchTool('executeCommand', { command: program, args }, context));
   }
   if (command === '/permissions') {
+    if (!id && action === 'project') return projectStatus(profile);
+    if (!id && action === 'reset-project') return resetProject(profile);
     if (!id && action === 'desktop') {
       const grants = profile.desktopGrants().map(app => app === null ? '列出运行应用' : '操作应用 · ' + app);
       return grants.length ? ['本项目始终允许', ...grants, '/permissions reset-desktop 清除授权'].join('\n') : '本项目没有桌面授权';
@@ -202,9 +207,11 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
       profile.resetDesktopGrants();
       return '已清除本项目的桌面授权';
     }
-    if (id || (action && !commandMode.safeParse(action).success)) throw new Error('用法 /permissions [auto|strict|trusted|desktop|reset-desktop]');
+    if (id || (action && !commandMode.safeParse(action).success)) throw new Error('用法 /permissions [auto|strict|trusted|project|reset-project|desktop|reset-desktop]');
     if (action) executionMode = commandMode.parse(action);
-    return describeCommands({ ...context, commandMode: executionMode });
+    const policy = { ...context, commandMode: executionMode };
+    const { notice, ...project } = await projectOptions(profile, policy, terminalSession, privateMode);
+    return [describeCommands({ ...policy, ...project }), notice].filter(Boolean).join('\n');
   }
   if (command === '/data') {
     if (action === 'expire') throw new Error('请使用 /data retain 设置过期时间');
@@ -259,6 +266,7 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
   let recorded = false;
   let ok = false;
   let unverified = false;
+  let receipt: string[] = [];
   function totals(entries: typeof requests) {
     let tokens = 0;
     let cost: number | null = 0;
@@ -295,18 +303,24 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
     };
   }
   const primary = meter(directAgent ? 'subAgent' : 'main');
+  const { notice, ...project } = await projectOptions(profile, context, terminalSession && !parallel, route.offline);
+  if (notice) context.notify(notice);
   const call: AskOptions = {
-    ...options, ...runSettings(process.env),
+    ...options, ...runSettings(process.env), ...project,
     onLimit: controls.approve ? ({ reason, round, extra }) => controls.approve!({
       name: 'continueRun', reason, input: { 已完成轮数: round, 继续可用轮数: extra },
     }) : undefined,
     pricePerMillion: price,
     model: route.model, fallbackModel: route.fallbackModel, allowedTools,
+    recoveryModel: route.recoveryModel,
     session: route.offline ? privateSession : session, checkpoints: route.offline ? local : regular,
     meter,
     onEvent(event) {
       primary(event);
-      if (event.type === 'delivery') unverified = event.report.outcome === 'unverified';
+      if (event.type === 'delivery') {
+        unverified = event.report.outcome === 'unverified';
+        receipt = event.report.outcome === 'verified' ? event.report.checks : [];
+      }
       if (!parallel && !directAgent && event.type === 'request') {
         call.checkpoints?.note('请求模型', event.model);
       }
@@ -354,7 +368,7 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
     const { tokens, cost } = totals(requests);
     context.notify(['本次已返回用量', tokens === null ? '用量不全' : tokens + ' tokens',
       cost === null ? '未计价' : '估算 ¥' + cost.toFixed(6)].join(' · '));
-    return answer;
+    return !controls.onEvent && receipt.length ? [answer, ...receipt.map(line => stripVTControlCharacters(redact(line)))].join('\n') : answer;
   } catch (error) {
     unverified = false;
     if (!parallel && !directAgent && !controls.signal?.aborted) {
@@ -409,7 +423,7 @@ async function main() {
       await respond('/resume ' + latest, runtime);
       return console.log(await respond(args.slice(1).join(' '), runtime));
     }
-    if (args[0] === 'doctor') return console.log(doctor(profile, router));
+    if (args[0] === 'doctor') return console.log(await doctor(profile, router, args.slice(1)));
     if (process.argv[2] === '/exec' && process.argv.length > 3) {
       return console.log(await respond('/exec', runtime, {}, process.argv.slice(3)));
     }
@@ -420,13 +434,18 @@ async function main() {
       for await (const chunk of process.stdin) input += chunk;
       return console.log(await respond(input, runtime));
     }
+    terminalSession = true;
+    router = await onboarding(profile, router, {
+      allowedTools, commandMode: executionMode, commands: configuredCommands(), buildImage: process.env.HARNESS_BUILD_IMAGE,
+      permission: request => askTools.has(request.name) ? 'ask' : 'allow',
+    });
     const { interactive } = await import('./tui/app.js');
     const recent = router.mode === 'private' || router.custom === 'private' ? local : regular;
     const startup = process.env.HARNESS_AUTOSAVE === '0' ? undefined :
       brief(recent.history({ allowedTools: zone === 'private' ? restricted : allowedTools }), true);
     const git = zone === 'session' && process.env.CYT_GIT_BRIEF !== '0' && process.env.HARNESS_AUTOSAVE !== '0'
       ? await projectBrief({ workspace: runtime.root, allowedTools, commandMode: executionMode,
-        commands: process.env.HARNESS_COMMANDS ? commandList.parse(JSON.parse(process.env.HARNESS_COMMANDS)) : undefined,
+        commands: configuredCommands(),
         permission: req => askTools.has(req.name) ? 'ask' : 'allow' }, false) : '';
     await interactive({
       timeline: () => {

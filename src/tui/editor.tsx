@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { Text, Box, useInput, useStdin, type Key } from 'ink';
 import { clean, mint, gold, muted, lilac } from './display.js';
 import { commands, common, type Option } from './commands.js';
@@ -8,6 +8,9 @@ const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const split = (s: string) => Array.from(segmenter.segment(s), part => part.segment);
 
 export function useEditorInput(handle: (input: string, key: Key) => void) {
+  // A key arriving after an Ink commit must use the menu in that frame.
+  const handler = useRef(handle);
+  useLayoutEffect(() => { handler.current = handle; }, [handle]);
   // Ink 6 reports both terminal Backspace (DEL) and forward Delete (CSI 3~)
   // as key.delete and drops the sequence before calling useInput.
   const { internal_eventEmitter: events } = useStdin();
@@ -22,7 +25,7 @@ export function useEditorInput(handle: (input: string, key: Key) => void) {
 
   useInput((input, key) => {
     if (key.eventType === 'release') return;
-    handle(input, key.delete && backspace.current ? { ...key, delete: false, backspace: true } : key);
+    handler.current(input, key.delete && backspace.current ? { ...key, delete: false, backspace: true } : key);
   });
 }
 
@@ -31,7 +34,9 @@ export const help = [
   '  ↑ ↓  移动选择     Tab  补全     Enter  确认     Esc  返回或中断',
   '  Ctrl+L  时间轴     Ctrl+T  任务面板     Ctrl+U  清空输入     Ctrl+J  换行',
   '  Ctrl+A / E  跳到首尾     Ctrl+D  退出',
-  '  执行中按 Enter 调整计划，Ctrl+P 暂停或继续，Esc 结束任务',
+  '  执行中按 Enter 补充要求，Ctrl+P 暂停或继续，Esc 停止任务，确认框内 Esc 拒绝',
+  '  Ctrl+O 展开或收起执行明细，PgUp / PgDn 翻页',
+  '  任务结束后按 Ctrl+G 查看已保存的结果、差异和操作',
   '  直接说「继续上次任务」「刚才为什么失败」「刚才改了什么」「撤销刚才的修改」',
   '  /help all  查看全部命令',
   '', ...common.map(x => '  ' + x.value.padEnd(15) + x.label + (x.hint ? '  ·  ' + x.hint : '')),

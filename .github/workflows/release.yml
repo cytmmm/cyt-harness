@@ -11,8 +11,62 @@ concurrency: release-${{ github.ref }}
 jobs:
   verify:
     uses: ./.github/workflows/ci.yml
-  publish:
+  evidence:
     needs: verify
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.gate.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-package
+          path: release
+      - name: Install the verified archive for evaluation
+        shell: bash
+        run: |
+          (cd release && sha256sum --check SHA256SUMS)
+          npm ci --ignore-scripts
+          mkdir "$RUNNER_TEMP/cyt-consumer"
+          npm install --prefix "$RUNNER_TEMP/cyt-consumer" --ignore-scripts --no-audit --no-fund "$PWD"/release/*.tgz
+          ln -s "$RUNNER_TEMP/cyt-consumer/node_modules/cyt-harness/dist" dist
+      - name: Evaluate default and enhanced profiles
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          AI_MODEL: ${{ vars.CYT_RELEASE_MODEL || 'deepseek-flash' }}
+        run: node scripts/evaluation/release.mjs collect
+      - name: Recompute scores from this run
+        id: gate
+        run: node scripts/evaluation/release.mjs verify
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: release-evidence-${{ github.run_attempt }}
+          path: release-evidence/
+          if-no-files-found: error
+  publish:
+    needs: [verify, evidence]
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' &&
+      ((contains(github.ref_name, '-') && needs.evidence.result == 'skipped') ||
+      (!contains(github.ref_name, '-') && needs.evidence.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -22,6 +76,16 @@ jobs:
         with:
           name: verified-package
       - run: sha256sum --check SHA256SUMS
+      - name: Compare the exact release archive with the evaluated package
+        env:
+          EVALUATED_SHA256: ${{ needs.evidence.outputs.sha256 }}
+        run: |
+          files=(*.tgz)
+          [[ ${#files[@]} == 1 && -f "${files[0]}" ]]
+          if [[ "$GITHUB_REF_NAME" != *-* ]]; then
+            [[ "$EVALUATED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            echo "$EVALUATED_SHA256  ${files[0]}" | sha256sum --check -
+          fi
       - name: Publish verified archive
         env:
           GH_TOKEN: ${{ github.token }}
@@ -31,5 +95,7 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             flags+=(--prerelease)
           fi
+          current=$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq '.sha')
+          [[ "$current" == "$GITHUB_SHA" ]]
           gh release create "$GITHUB_REF_NAME" *.tgz SHA256SUMS \
             --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"

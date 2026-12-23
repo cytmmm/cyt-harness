@@ -22,6 +22,7 @@ function inventory(profile: Profile, zone: string) {
     }
   }
   if (zone === 'session') {
+    collect(profile.project, /^project-index\.[a-f0-9]{64}\.json$/, 'memory');
     collect(join(profile.root, '.harness-memory'), /^[a-f0-9]{64}\.(json|md)$/, 'memory');
     collect(join(profile.root, '.harness-state'), /^[a-f0-9-]{36}\.txt$/, 'results');
   }

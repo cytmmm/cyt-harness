@@ -16,6 +16,7 @@
     "start": "node --env-file-if-exists=.env dist/cli.js",
     "test": "npm run build && node --test",
     "prepack": "npm run build",
+    "evaluate:gate": "node scripts/evaluation/gate.mjs",
     "verify:package": "node scripts/verify-package.mjs",
     "check:secrets": "node scripts/check-secrets.mjs"
   },

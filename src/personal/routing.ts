@@ -83,7 +83,9 @@ export class Router {
       const model = configuredModel(this.env);
       const fallbackModel = this.env.AI_FALLBACK_MODEL
         ? configuredModel({ ...this.env, AI_MODEL: this.env.AI_FALLBACK_MODEL }) : undefined;
-      return { model, fallbackModel, name, kind, config, offline };
+      const recoveryModel = this.env.AI_RECOVERY_MODEL
+        ? configuredModel({ ...this.env, AI_MODEL: this.env.AI_RECOVERY_MODEL }) : undefined;
+      return { model, fallbackModel, recoveryModel, name, kind, config, offline };
     }
     const apiKey = config.keyEnv ? this.env[config.keyEnv] : undefined;
     const env = config.baseURL ? {
@@ -98,7 +100,9 @@ export class Router {
     const model = configuredModel(env, transport);
     const fallbackModel = !offline && name === 'default' && this.env.AI_FALLBACK_MODEL
       ? configuredModel({ ...env, AI_MODEL: this.env.AI_FALLBACK_MODEL }) : undefined;
-    return { model, fallbackModel, name, kind, config, offline };
+    const recoveryModel = !offline && name === 'default' && this.env.AI_RECOVERY_MODEL
+      ? configuredModel({ ...env, AI_MODEL: this.env.AI_RECOVERY_MODEL }) : undefined;
+    return { model, fallbackModel, recoveryModel, name, kind, config, offline };
   }
 
   record(row: RecordRow) {

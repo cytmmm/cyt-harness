@@ -2,7 +2,7 @@ import { asSchema, type ModelMessage, type ToolSet } from 'ai';
 import { recall } from './recall.js';
 import type { ToolContext } from './tools/buildTool.js';
 
-type Kind = 'memory' | 'todo' | 'notice' | 'continuation';
+type Kind = 'memory' | 'todo' | 'notice' | 'continuation' | 'steer';
 
 // The marker survives checkpoint round trips but is not part of the chat text.
 export function contextMessage(kind: Kind, content: string): ModelMessage {
@@ -30,6 +30,9 @@ export function contextBudget(window: number | undefined, contextBytes: number |
   const byteLimit = contextBytes ?? (window ? undefined : 65536);
   let bytesPerToken = 3;
   let overhead = 0;
+  // Tool objects are rebuilt on every round. The same immutable schemas recur,
+  // while descriptions (skills, grants and servers) can change independently.
+  const parameters = new WeakMap<object, unknown>();
 
   async function measure(system: string, tools: ToolSet, active: string[], messages: ModelMessage[]) {
     if (byteLimit === 0) return;
@@ -40,7 +43,9 @@ export function contextBudget(window: number | undefined, contextBytes: number |
     }
     const definitions = await Promise.all(active.map(async name => {
       const tool = tools[name]!;
-      return { name, description: tool.description, parameters: await asSchema(tool.inputSchema).jsonSchema };
+      const schema = tool.inputSchema;
+      if (!parameters.has(schema)) parameters.set(schema, await asSchema(schema).jsonSchema);
+      return { name, description: tool.description, parameters: parameters.get(schema) };
     }));
     overhead = Buffer.byteLength(system) + Buffer.byteLength(JSON.stringify(definitions));
     const available = (window - 8192) * bytesPerToken;

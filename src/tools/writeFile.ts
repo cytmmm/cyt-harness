@@ -25,7 +25,7 @@ export const writeFile = buildTool({
     const flags = { create: 'wx', append: 'a', overwrite: 'w' };
     checkpoints?.check(workspace ?? process.cwd(), path, before);
     writeFileSync(target, content, { flag: flags[mode], encoding: 'utf8' });
-    checkpoints?.record(workspace ?? process.cwd(), path, before, mode === 'append' ? (before ?? '') + content : content);
+    checkpoints?.record(workspace ?? process.cwd(), path, before, mode === 'append' ? (before ?? '') + content : content, mode);
     return { path, mode, bytes: Buffer.byteLength(content) };
   },
 });

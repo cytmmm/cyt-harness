@@ -64,7 +64,7 @@ export function merge(r: Revision, local: string | null): Revision {
   return { path: r.path, before: local, after };
 }
 
-export async function applyChanges(changes: Revision[], ctx: ToolContext, allowMerge = false) {
+export async function applyChanges(changes: Revision[], ctx: ToolContext, allowMerge = false, notice = '') {
   if (!changes.length) return 0;
   if (ctx.checkpoints?.tracking) throw new Error('当前有手动检查点，不能覆盖其文件记录');
   const planned: Revision[] = [];
@@ -87,7 +87,7 @@ export async function applyChanges(changes: Revision[], ctx: ToolContext, allowM
   if (conflicts.length) throw new Error(conflicts.join('\n'));
   if (!planned.length) return 0;
   if (!ctx.approve || !await ctx.approve({ name: 'restoreFiles', workspace: ctx.workspace,
-    reason: '按以下差异写入当前工作区，删除标为 /dev/null 的目标。', input: planned.map(patch) })) {
+    reason: notice + '按以下差异写入当前工作区，删除标为 /dev/null 的目标。', input: planned.map(patch) })) {
     throw new Error('未批准文件恢复');
   }
   const attempted: string[] = [];

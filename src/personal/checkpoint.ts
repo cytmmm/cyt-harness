@@ -1,12 +1,13 @@
 import { report, type Report } from '../agent/acceptance.js';
-import { applyChanges, revision } from './changes.js';
+import { applyChanges, patch, revision, type Revision } from './changes.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, lstatSync } from 'node:fs';
-import { createTwoFilesPatch } from 'diff';
 import { join } from 'node:path';
 import { validateModelMessages, type ModelMessage } from 'ai';
 import { z } from 'zod';
 import type { ToolContext } from '../tools/buildTool.js';
+import { recordedChange } from '../tools/commandChanges.js';
+import { contextMessage } from '../context.js';
 import { publish, readJson, type Profile } from './profile.js';
 
 const todos = z.array(z.object({ content: z.string(), status: z.enum(['pending','in_progress','completed']), activeForm: z.string().optional() }));
@@ -27,12 +28,25 @@ const snapshot = z.object({
     runId: z.uuid().optional(), status: z.enum(['失败', '中断']).optional(),
     additions: z.array(z.string()).default([]),
   }).optional(),
-  files: z.array(z.object({ path: z.string(), before: z.string().nullable(), after: z.string() })),
+  files: z.array(revision),
 });
 
 export type Run = Pick<z.infer<typeof snapshot>, 'created' | 'todos'> & {
   name: string; progress: NonNullable<z.infer<typeof snapshot>['progress']>; answer?: string;
 };
+
+function appendChanges(progress: Run['progress'], changes: Revision[], detail?: string) {
+  const at = new Date().toISOString();
+  if (detail) progress.log.push({ at, label: '命令期间', details: detail, revision: progress.revisions.length });
+  const paths = new Set(progress.changed);
+  for (const item of changes) {
+    paths.add(item.path);
+    progress.revisions.push(item);
+    progress.log.push({ at, label: '写入', details: item.path, revision: progress.revisions.length });
+    progress.patches.push(patch(item));
+  }
+  progress.changed = [...paths];
+}
 
 export class Checkpoints {
   private active?: { file: string; data: z.infer<typeof snapshot> };
@@ -46,10 +60,25 @@ export class Checkpoints {
   private autoName?: string;
   private progress?: NonNullable<z.infer<typeof snapshot>['progress']>;
   private pending = new Map<string, string>();
+  // An SDK tool callback precedes insertion of the assistant/tool pair into
+  // the history. Until completed(), even a successful mutation can be lost
+  // from the conversation if a sibling fails or the process is interrupted.
+  private unsealed = new Set<string>();
+  private uncertain = new Set<string>();
+
+  private unresolved() {
+    return [...new Set([...this.uncertain, ...this.pending.values(), ...this.unsealed])];
+  }
+
+  private resetPending() {
+    this.pending.clear();
+    this.unsealed.clear();
+    this.uncertain.clear();
+  }
 
   begin(goal: string, runId?: string, parent?: string) {
     this.autoName = 'run-' + randomUUID();
-    this.pending.clear();
+    this.resetPending();
     this.progress = { goal, runId, parent, revisions: [], done: false, changed: [], pending: [], log: [], patches: [], additions: [] };
     this.note('开始');
   }
@@ -58,12 +87,12 @@ export class Checkpoints {
     this.progress?.log.push({ at: new Date().toISOString(), label, details, boundary, payload, todos: list && structuredClone(list), revision: this.progress.revisions.length });
   }
 
-  inherit(revisions: z.infer<typeof revision>[]) {
+  inherit(revisions: z.infer<typeof revision>[], pending: string[] = []) {
     if (!this.progress) return;
+    for (const entry of pending) this.uncertain.add(entry);
     this.progress.revisions = structuredClone(revisions);
     this.progress.changed = [...new Set(revisions.map(r => r.path))];
-    this.progress.patches = revisions.map(r => createTwoFilesPatch(r.before === null ? '/dev/null' : r.path,
-      r.after === null ? '/dev/null' : r.path, r.before ?? '', r.after ?? ''));
+    this.progress.patches = revisions.map(patch);
   }
 
   delivery(value: Report) {
@@ -80,19 +109,20 @@ export class Checkpoints {
       const data = this.load(this.autoName);
       this.progress.status = failure;
       this.progress.done = false;
+      this.progress.pending = this.unresolved();
       this.note(failure);
       publish(this.path(this.autoName), { ...data, progress: this.progress, created: new Date().toISOString() });
     }
     this.autoName = undefined;
     this.progress = undefined;
-    this.pending.clear();
+    this.resetPending();
   }
 
   persist(session: NonNullable<ToolContext['session']>, messages: ModelMessage[], done = false) {
     if (!this.autoName || !this.progress) return;
     this.progress.done = done;
     if (done) this.note('完成');
-    this.progress.pending = [...this.pending.values()];
+    this.progress.pending = this.unresolved();
     const data = snapshot.parse({ ...session, messages, created: new Date().toISOString(),
       files: [], progress: this.progress });
     publish(this.path(this.autoName), data);
@@ -109,19 +139,28 @@ export class Checkpoints {
   }
 
   ended(id: string, tool: string, ok: boolean, output?: unknown) {
-    this.note(ok ? '返回' : '工具失败', this.pending.get(id) ?? tool, undefined, JSON.stringify(output, (_, v) => v instanceof Error ? v.message : v));
-    if (ok) this.pending.delete(id);
+    const operation = this.pending.get(id) ?? tool;
+    this.note(ok ? '返回' : '工具失败', operation, undefined, JSON.stringify(output, (_, v) => v instanceof Error ? v.message : v));
+    if (ok) {
+      if (/^(?:writeFile|editFile|executeCommand|backgroundRun|desktopControl|httpRequest|subAgent|teamSend|taskWorktree|cronCreate)$/.test(tool) ||
+          tool.startsWith('mcp__')) this.unsealed.add(operation);
+      this.pending.delete(id);
+    }
   }
 
   interrupted() {
-    const pending = [...this.pending.values()];
+    const pending = this.unresolved();
     this.note('调整计划', pending.join('、'));
+    this.uncertain = new Set(pending);
+    this.unsealed.clear();
     this.pending.clear();
     return pending;
   }
 
   completed(messages?: ModelMessage[], list?: z.infer<typeof todos>) {
     this.pending.clear();
+    for (const entry of this.unsealed) this.uncertain.delete(entry);
+    this.unsealed.clear();
     if (messages) this.note('工具轮结束', undefined, messages.length, undefined, list);
   }
 
@@ -177,7 +216,8 @@ export class Checkpoints {
     const info = data.progress;
     const lines = [name, data.created, data.turns + ' 轮', ...data.files.map(item => item.path)];
     if (info) {
-      lines.push((info.done ? '已完成 · ' : '未完成 · ') + info.goal);
+      const state = info.status ?? (info.delivery?.state === '待验证' ? '待验证' : info.done ? '已完成' : '未完成');
+      lines.push(state + ' · ' + info.goal);
       if (info.changed.length) lines.push('改动文件 · ' + info.changed.join('、'));
       if (info.pending.length) lines.push('执行结果待核对 · ' + info.pending.join('、'));
       for (const todo of data.todos) if (todo.status !== 'completed') lines.push('待办 · ' + todo.content);
@@ -208,21 +248,60 @@ export class Checkpoints {
     if (old && old.after !== before) throw new Error('检查点发现并发修改 · ' + path);
   }
 
-  record(workspace: string, path: string, before: string | null, after: string) {
-    if (this.progress && workspace === this.profile.root && before !== after) {
-      if (!this.progress.changed.includes(path)) this.progress.changed.push(path);
-      this.progress.revisions.push({ path, before, after });
-      this.note('写入', path);
-      this.progress.patches.push(createTwoFilesPatch(before === null ? '/dev/null' : path, path, before ?? '', after));
-    }
-    if (!this.active || workspace !== this.profile.root) return;
-    const { file, data } = this.active;
-    const old = data.files.find(entry => entry.path === path);
-    if (old) {
-      if (old.after !== before) throw new Error('检查点发现并发修改 · ' + path);
-      old.after = after;
-    } else data.files.push({ path, before, after });
-    publish(file, data);
+  record(workspace: string, path: string, before: string | null, after: string | null) {
+    if (workspace !== this.profile.root || before === after) return;
+    this.bindChanges()(workspace, [{ path, before, after }]);
+    recordedChange(workspace, path, after);
+  }
+
+  // Background work may finish after another run has taken over this session.
+  bindChanges(ctx?: ToolContext) {
+    const { active, autoName, progress } = this;
+    const scope = ctx && this.scope(ctx);
+    return (workspace: string, changes: Revision[], detail?: string) => {
+      if (workspace !== this.profile.root) return true;
+      const late = !!progress && (this.progress !== progress || progress.done);
+      const saved = autoName && late ? this.load(autoName) : undefined;
+      if (active && this.active !== active) throw new Error('命令期间手动检查点已切换，请核对改动');
+      if (active && changes.length) {
+        const files = new Map(active.data.files.map(f => [f.path, f]));
+        for (const item of changes) {
+          const old = files.get(item.path);
+          if (old && old.after !== item.before) throw new Error('检查点发现并发修改 · ' + item.path);
+          files.set(item.path, old ? { ...old, after: item.after } : item);
+        }
+        active.data.files = [...files.values()].filter(f => f.before !== f.after);
+        publish(active.file, active.data);
+      }
+      if (progress && autoName) {
+        const target = saved?.progress ?? progress;
+        appendChanges(target, changes, detail);
+        if (saved && changes.length) {
+          const receipt = target.delivery;
+          if (receipt) {
+            target.done = false;
+            receipt.verified = false;
+            receipt.outcome = 'unverified';
+            receipt.state = '待验证';
+            receipt.stage = '后台命令期间文件变化，需重新验证';
+            delete receipt.review;
+            delete receipt.assessment;
+            receipt.files = [...target.changed];
+            receipt.gaps = [...new Set([...receipt.gaps, receipt.stage])];
+            receipt.checks = receipt.checks.map(value => value.startsWith('已过期') ? value : '已过期 · ' + value);
+            for (const evidence of receipt.evidence ?? []) evidence.current = false;
+          }
+          publish(this.path(autoName), saved);
+          if (this.progress === progress) this.progress = target;
+        }
+      } else if (scope && changes.length && !active && process.env.HARNESS_AUTOSAVE !== '0') {
+        const data = snapshot.parse({ scope, created: new Date().toISOString(), messages: [], todos: [],
+          turns: 0, staleRounds: 0, files: [], progress: { goal: '命令期间观察到的文件改动', done: true, changed: [], pending: [] } });
+        appendChanges(data.progress!, changes, detail);
+        publish(this.path('run-' + randomUUID()), data);
+      }
+      return !late;
+    };
   }
 
   load(name: string) {
@@ -240,7 +319,8 @@ export class Checkpoints {
       if (task?.owner !== 'lead' || task.status !== 'in_progress') throw new Error('检查点任务已改变');
     }
     const messages = data.messages as ModelMessage[];
-    if (messages.length && !validateModelMessages({ messages }).valid) throw new Error('检查点消息无效');
+    if (messages.length && !validateModelMessages({ messages, allowTrailingPendingToolCalls: false }).valid)
+      throw new Error('检查点消息无效或工具轮不完整');
     if (data.progress && files) throw new Error('自动进度仅恢复对话，请使用 /resume ' + name);
     if (files && !ctx.approve && data.files.length) throw new Error('未批准文件恢复');
     const restored = files ? await applyChanges(
@@ -251,14 +331,15 @@ export class Checkpoints {
     ctx.session!.resumeDelivery = progress && !progress.done && progress.delivery
       ? { report: progress.delivery, revisions: progress.revisions, pending: progress.pending } : undefined;
     if (data.progress?.pending.length) {
-      messages.push({ role: 'user', content: '中断时这些操作结果不确定。先核对实际状态，禁止直接重放。' +
-        JSON.stringify(data.progress.pending) });
+      messages.push(contextMessage('notice', '中断时这些操作未取得完整轮次回执。先核对实际状态，禁止直接重放。' +
+        JSON.stringify(data.progress.pending)));
     }
     Object.assign(ctx.session!, { messages, todos: data.todos, scope: data.scope, turns: data.turns,
       taskId: data.taskId, staleRounds: data.staleRounds });
     this.active = undefined;
     this.autoName = undefined;
     this.progress = undefined;
+    this.resetPending();
     if (data.progress) return '已恢复会话，输入下一条指令继续。\n' + this.summary(name, data);
     return '已恢复会话 · ' + name + (files ? ' · 本次已恢复文件 ' + restored : ' · 文件保持当前状态');
   }

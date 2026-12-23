@@ -1,3 +1,4 @@
+import { pythonRunner } from './checks.js';
 import { posix } from 'node:path';
 import type * as TS from 'typescript';
 import { createRequire } from 'node:module';
@@ -30,12 +31,46 @@ export function substantive(path: string, before: string | null, after: string) 
 }
 
 export function selectTest(commands: readonly (readonly string[])[], files: string[]) {
-  if (commands.length === 1) return commands[0];
-  const names = files.map(f => posix.parse(f).name);
-  const related = commands.filter(argv => argv.some(arg => names.some(name =>
-    posix.basename(arg).startsWith(name + '.test.') || posix.basename(arg).startsWith(name + '.spec.'))));
+  const sources = files.filter(file => sourceFile(file) && !testFile(file));
+  const targets = sources.length ? sources : files;
+  const compatible = commands.filter(argv => {
+    if (!sources.length) return true;
+    if (pythonRunner(argv)) return sources.some(path => path.endsWith('.py'));
+    if (argv[0] === 'go') return sources.some(path => path.endsWith('.go'));
+    if (argv[0] === 'cargo') return sources.some(path => path.endsWith('.rs'));
+    if (argv[0] === 'node') return sources.some(path => /\.[cm]?[jt]sx?$/.test(path));
+    return true;
+  });
+  if (compatible.length === 1) return compatible[0];
+  const related = compatible.filter(argv => {
+    if (argv[0] === 'go') return targets.some(file => file.endsWith('.go') &&
+      argv.slice(2).some(arg => posix.normalize(arg) === posix.dirname(file)));
+    const python = pythonRunner(argv);
+    return targets.some(path => {
+      if (python && !path.endsWith('.py')) return false;
+      const name = posix.parse(path).name;
+      return (python?.args ?? argv).some(arg => {
+        const entry = posix.basename(arg).split('::')[0]!;
+        if (python) return ['test_' + name, name + '_test'].includes(entry.replace(/\.py$/, '').split('.').at(-1)!);
+        return entry.startsWith(name + '.test.') || entry.startsWith(name + '.spec.');
+      });
+    });
+  });
   if (related.length === 1) return related[0];
-  const suites = commands.filter(c => /^(?:(?:npm|pnpm|yarn|bun) (?:run )?test|node --test|pytest|python3? -m pytest|cargo test|go test \.\/\.\.\.)$/.test(c.join(' ')));
+  if (!related.length && targets.length === 1) {
+    const target = posix.parse(targets[0]!);
+    const prefix = target.name + '.';
+    const adjacent = compatible.filter(c=>c[0]==='node' && c.some(arg=>posix.dirname(posix.normalize(arg))===(target.dir || '.') &&
+      posix.basename(arg).startsWith(prefix) && testFile(arg)));
+    if (adjacent.length===1) return adjacent[0];
+  }
+  if (related.length > 1) {
+    const local = related.filter(argv => argv.some(arg => targets.some(file =>
+      posix.dirname(posix.normalize(arg)) === posix.dirname(file) &&
+      !arg.startsWith('-') && testFile(arg))));
+    if (local.length === 1) return local[0];
+  }
+  const suites = compatible.filter(c => /^(?:(?:npm|pnpm|yarn|bun) (?:run )?test|node --test|pytest|python3? (?:-B )?-m (?:pytest|unittest(?: discover)?)|cargo test|go test \.\/\.\.\.)$/.test(c.join(' ')));
   return suites.length === 1 ? suites[0] : undefined;
 }
 

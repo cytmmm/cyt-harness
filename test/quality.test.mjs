@@ -51,6 +51,98 @@ test('只加注释不能通过修复验收，即使无可执行命令',async t=>
   assert.equal(progress().delivery.verified,false);
 });
 
+test('未授权命令时用未验证报告替换无依据结论，但用户要求的检查仍不可省略',async t=>{
+  const claim={content:'测试通过'};
+  const tools=['readFile','editFile'];
+  const first=await scenario(t,[fix,claim]);
+  const answer=await ask(goal,{...first.options,commands:[],allowedTools:tools});
+  assert.match(answer,/行为尚未验证/);
+  assert.doesNotMatch(answer,/测试通过/);
+  assert.equal(first.progress().delivery.verified,false);
+  assert.equal(first.requests.length,2);
+  const second=await scenario(t,[fix,claim,claim]);
+  await assert.rejects(ask(goal+'，运行测试',{...second.options,commands:[],allowedTools:tools}),/缺少最新的 test/);
+});
+
+const other = ['node','--test','date.test.cjs'];
+const wrong = toolRequest('editFile',{path:'math.cjs',oldText:'a-b',newText:'a*b'});
+function unrelated(root) {
+  writeFileSync(join(root,'date.test.cjs'),"require('node:assert/strict').equal(new Date(0).getUTCFullYear(),1970)");
+}
+
+test('只有无关测试通过时保留待验证状态和证据，不采纳模型的成功结论',async t=>{
+  const {options,progress}=await scenario(t,[wrong,done]);
+  unrelated(options.workspace);
+  const answer=await ask(goal,{...options,commands:[other]});
+  assert.match(answer,/尚未验证/);
+  assert.match(answer,/math.cjs/);
+  assert.equal(progress().done,false);
+  assert.equal(progress().delivery.verified,false);
+});
+
+test('无关测试先通过仍须运行相关用例，失败后能自行纠正',async t=>{
+  const {options,progress,requests}=await scenario(t,[wrong,toolRequest('executeCommand',{command:'node',args:other.slice(1)}),done,
+    toolRequest('editFile',{path:'math.cjs',oldText:'a*b',newText:'a+b'}),done]);
+  unrelated(options.workspace);
+  await ask(goal,{...options,commands:[other,command]});
+  assert.match(JSON.stringify(requests[3].messages),/AssertionError/);
+  assert.match(readFileSync(join(options.workspace,'math.cjs'),'utf8'),/a\+b/);
+  assert.ok(progress().delivery.verified);
+  assert.match(progress().delivery.checks.join('\n'),/math.test.cjs.*math.cjs/);
+});
+
+test('同名测试文件只导入模块，未调用改过的函数，不能作为修复依据',async t=>{
+  const {options,progress}=await scenario(t,[wrong,done]);
+  writeFileSync(join(options.workspace,'math.test.cjs'),"require('./math.cjs');require('node:assert').ok(true)");
+  await ask(goal,options);
+  assert.equal(progress().done,false);
+  assert.equal(progress().delivery.verified,false);
+});
+
+test('多个实现文件必须逐一验证，并能展示缺少依据的文件',async t=>{
+  const more=toolRequest('writeFile',{path:'other.cjs',content:'module.exports=()=>1'});
+  const {options,progress}=await scenario(t,[fix,more,done]);
+  const answer=await ask(goal,options);
+  assert.match(answer,/尚未验证/);
+  assert.match(answer,/other.cjs/);
+  assert.equal(progress().done,false);
+});
+
+test('咨询历史、原因、改写文字和分步修复有不同权限',()=>{
+  for (const q of ['能说说你刚才修改了什么吗？','请帮我看看现在这个功能是如何实现的？','这个测试为什么失败了？','帮我把这段话改成更口语化的表达']) {
+    const intent=inferCriteria(q);
+    assert.equal(intent.change,false,q);
+    assert.equal(intent.readOnly,true,q);
+    assert.deepEqual(intent.checks,[],q);
+  }
+  for (const q of ['先分析问题再修复','帮我看看加法算错了，能不能修一下？','先看一下再帮我改好']) assert.equal(inferCriteria(q).change,true,q);
+  assert.equal(inferCriteria('只分析问题，先不要改代码').readOnly,true);
+});
+
+test('只读评审不能通过已预授权的命令写文件',async t=>{
+  const args=['-e',"require('node:fs').writeFileSync('math.cjs','bad')"];
+  const {options}=await scenario(t,[toolRequest('executeCommand',{command:'node',args})]);
+  await assert.rejects(ask('能说说你刚才修改了什么吗？',{...options,commands:[['node',...args]]}),/只读/);
+  assert.match(readFileSync(join(options.workspace,'math.cjs'),'utf8'),/a-b/);
+});
+
+test('两个文件有各自授权测试时分别核对',async t=>{
+  const extra=toolRequest('editFile',{path:'other.cjs',oldText:'x-1',newText:'x+1'});
+  const {options,progress}=await scenario(t,[fix,extra,done]);
+  writeFileSync(join(options.workspace,'other.cjs'),'module.exports=x=>x-1');
+  writeFileSync(join(options.workspace,'other.test.cjs'),"require('node:assert').equal(require('./other.cjs')(1),2)");
+  await ask(goal,{...options,commands:[command,['node','--test','other.test.cjs']]});
+  assert.equal(progress().delivery.verified,true);
+  assert.deepEqual(progress().delivery.evidence.flatMap(e=>e.matches.map(m=>m.path)).sort(),['math.cjs','other.cjs']);
+});
+
+test('更改无关文档不能通过代码行为验收',async t=>{
+  const {options,progress}=await scenario(t,[toolRequest('writeFile',{path:'notes.txt',content:'done'}),done]);
+  unrelated(options.workspace);
+  assert.match(await ask(goal,{...options,commands:[other]}),/尚未验证/);
+  assert.equal(progress().done,false);
+});
+
 test('目录误读和新建前的缺失读不会阻止正确交付',async t=>{
   const read=path=>toolRequest('readFile',{path});
   const {options,progress}=await scenario(t,[read('.'),read('note.txt'),toolRequest('writeFile',{path:'note.txt',content:'ok'}),done]);
