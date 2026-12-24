@@ -24,7 +24,7 @@ export const executeCommand = buildTool({
       throw new Error('HARNESS_COMMAND_TIMEOUT_MS 须为 0 至 2147483647 的整数，0 表示禁用超时');
     }
     context.delivery?.beforeCommand(argv);
-    const tests = (context.delivery?.contract || context.boundaryTests) && program !== 'docker' && checkKind(argv) === 'test'
+    const tests = context.delivery && program !== 'docker' && checkKind(argv) === 'test'
       ? testSources({ ...context, workspace }, argv) : [];
     const sources = context.boundaryTests && tests.length && argv[0]==='node' && argv[1]==='--test' && tests.length===argv.length-2
       ? context.delivery?.boundarySources(path=>!sensitivePath(path) && permits(context,'readFile',{path}),

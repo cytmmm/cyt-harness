@@ -14,7 +14,7 @@ export function sourceHash(files) {
 
 // Reconstruct from the original fixture and substitute only the permitted edits.
 // The CLI workspace never contains the extra test inputs or its own grading logic.
-export async function checkCopy(item, files, independent) {
+export async function checkCopy(item, files, independent, instrument) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(),'cyt-independent-')));
   try {
     const cwd = join(dir,'project');
@@ -35,11 +35,18 @@ export async function checkCopy(item, files, independent) {
       Object.assign(env,{ GOPROXY:'off', GOWORK:'off', GOTOOLCHAIN:'local', GOPATH:join(dir,'gopath'),
         GOCACHE:join(dir,'cache') });
     }
-    const result = await run(command === 'node' ? process.execPath : command,args,{cwd,env,timeout:60_000});
-    const output = result.stdout + '\n' + result.stderr;
-    const success = command === 'go' ? /^--- PASS: TestWriter\s/m :
-      command === 'python3' ? /^Ran 1 test in [^\n]+\s+OK\s*$/m : /^(?:# |ℹ )?pass 1\s*$/m;
-    if (!success.test(output)) throw new Error('复验未完整执行 · ' + item.id);
+    const capture = instrument?.(cwd);
+    try {
+      if (capture) Object.assign(env, capture.env);
+      const result = await run(command === 'node' ? process.execPath : command,args,{cwd,env,timeout:60_000});
+      const output = result.stdout + '\n' + result.stderr;
+      const success = command === 'go' ? /^--- PASS: TestWriter\s/m :
+        command === 'python3' ? /^Ran 1 test in [^\n]+\s+OK\s*$/m : /^(?:# |ℹ )?pass 1\s*$/m;
+      if (!success.test(output)) throw new Error('复验未完整执行 · ' + item.id);
+      if (capture) return await capture.read();
+    } finally {
+      capture?.close();
+    }
   } finally {
     rmSync(dir,{recursive:true,force:true});
   }

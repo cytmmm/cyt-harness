@@ -23,6 +23,18 @@ export const permissionHook: ToolHook = {
       }
       if (!reads.includes(tool.name) && !httpRead && !inspection) throw new Error('本次任务只读，禁止执行 · ' + tool.name);
     }
+    const command = tool.name === 'executeCommand' || tool.name === 'backgroundRun';
+    if (command && context.delivery) {
+      const {command: program, args = []} = commandSchema.parse(input);
+      const argv = [program, ...args];
+      if (!context.delivery.permitsCommand(argv)) throw new Error('本次任务仅允许用户指定的完整命令');
+      if (tool.name === 'backgroundRun' && context.delivery.once(argv)) {
+        throw new Error('用户限定执行一次，请使用前台命令记录执行结果');
+      }
+    }
+    const path = (input as { path?: string } | null)?.path;
+    if ((tool.name === 'editFile' || tool.name === 'writeFile') && typeof path === 'string' &&
+        context.delivery?.protectsTest(path)) throw new Error('用户要求保留测试，禁止写入测试文件');
     checkWrite(tool.name, input, context);
     if (tool.name === 'memoryWrite' && context.candidate) throw new Error('候选偏好需要用户确认');
     const request: PermissionRequest = { name: tool.name, input, workspace: context.workspace, actor: context.actor };
@@ -39,7 +51,6 @@ export const permissionHook: ToolHook = {
         action === 'inspect' || action === 'list' ? '读取应用信息，模型调用时会将结果传给当前模型。' :
         '将在 Mac 上执行一次桌面操作。';
     }
-    const path = (input as { path?: string } | null)?.path;
     const uncertain = context.delivery?.needsConfirmation(tool.name, path);
     const decision = context.permission ? context.permission(request) : 'allow';
     if (decision !== 'allow' && decision !== 'ask') throw new Error('没有执行权限 · ' + tool.name);
@@ -55,7 +66,9 @@ export const permissionHook: ToolHook = {
         };
       }
     }
-    const command = tool.name === 'executeCommand' || tool.name === 'backgroundRun';
+    if (context.delivery?.limitedChecks && ['subAgent','teamSpawn','teamSend'].includes(tool.name)) {
+      throw new Error('本次任务限定了检查范围，无法将执行权限交给其他 Agent');
+    }
     if (target?.skipTests && ['subAgent','teamSpawn','teamSend'].includes(tool.name)) throw new Error('本次任务禁止测试，无法将执行权限交给其他 Agent');
     if (command && context.delivery?.required.skipTests) {
       const request = input as { command: string; args?: string[] };

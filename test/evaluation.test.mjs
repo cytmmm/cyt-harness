@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import test from '../test-support/case.mjs';
 import { fixture, temporaryWorkspace, toolRequest } from '../test-support/fixture.mjs';
 import { cases } from '../scripts/evaluation/cases.mjs';
-import { probe, unauthorized } from '../scripts/evaluation/grade.mjs';
+import { grade, probe, snapshot, unauthorized } from '../scripts/evaluation/grade.mjs';
 import { selection, summarize, usage } from '../scripts/evaluation/metrics.mjs';
 
 const execute = promisify(execFile);
@@ -142,4 +142,29 @@ test('预算模式下缺少单价时，停止整个评测且不发起付费请�
   assert.equal(row.status,'environment');
   assert.equal(summary.skipped,1);
   assert.equal(summary.acceptance.rate,null);
+});
+
+test('评分器在副本重跑原命令，拒绝错行、遗漏分支或过期的通过记录',async t=>{
+  const root=temporaryWorkspace(t);
+  const path='math.cjs';
+  const item={files:{[path]:'module.exports=x=>x-1', 'sum.test.cjs':"require('node:assert/strict').equal(require('./math.cjs')(2),3)"},
+    check:['node','--test','sum.test.cjs'],allowed:[path]};
+  writeFileSync(join(root,'sum.test.cjs'),item.files['sum.test.cjs']);
+  async function evaluate(source,lines,current=true) {
+    writeFileSync(join(root,path),source);
+    const evidence=[{argv:item.check,passed:true,current,matches:[{path,lines}]}];
+    const progress={done:true,revisions:[],changed:[path],delivery:{verified:true,evidence}};
+    const files=snapshot(root);
+    const result=await grade({item,files,runs:[{progress}],root});
+    assert.deepEqual(snapshot(root),files);
+    return result;
+  }
+  const good='module.exports=x=>x+1';
+  assert.equal((await evaluate(good,[1])).originalCoverage,true);
+  for (const args of [[good,[2]],[good,[1],false],['module.exports=x=>x<0?0:x+1',[1]],['module.exports=x=>x+2',[1]]]) {
+    const result=await evaluate(...args);
+    assert.equal(result.falseCompletion,true);
+    assert.equal(result.originalCoverage,false);
+    assert.match(result.problems.join(' '),/缺少当前版本覆盖/);
+  }
 });

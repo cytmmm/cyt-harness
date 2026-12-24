@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { withoutPreservation, preservationOnly } from './taskScope.js';
 
 export const criteria = z.object({
   change: z.boolean(), checks: z.array(z.enum(['test','build','lint','typecheck'])),
@@ -17,25 +18,26 @@ const noWrites = /(?:不要|不必|不用|无需|禁止|先不|别)(?:再)?(?:�
 export function inferCriteria(input: string): Criteria {
   const goal = input.trim();
   const preference = /^(?:请)?(?:以后|今后|每次|记住|下次|这个项目要求)/.test(goal);
-  const parts = goal.split(/[,，。；;\n]|然后|并且|接着|再帮我|[再并](?=修|改|解决|优化|执行|运行)|\band then\b/i)
+  const actions = withoutPreservation(goal);
+  const parts = actions.split(/[,，。；;\n]|然后|并且|接着|再帮我|[再并](?=修|改|解决|优化|执行|运行)|\band then\b/i)
     .map(s => s.trim().replace(/^(?:请|帮我|麻烦|您|你)+/, '')).filter(Boolean);
   const inquiry = /(?:为什么|为啥|如何实现的|刚才.*(?:什么|哪些)|能说说|解释一下|哪些地方变了|能否说明)/i;
   const rewrite = /(?:这段话|这句话|以下文字|下面这段|这段文案).*(?:改成|改写|翻译|润色)|^(?:翻译|润色|改写)(?:这段|以下|下面)/;
   const asks = (part: string) => review.test(part) || inquiry.test(part) || rewrite.test(part);
   const actionable = parts.filter(p => !asks(p) && !noWrites.test(p));
   const request = actionable.join(' ');
-  const change = !preference && !noWrites.test(goal) && action.test(request.replace(/\b[\w/-]+(?:\.[\w-]+)+\b/g, '文件'));
+  const change = !preference && !noWrites.test(actions) && action.test(request.replace(/\b[\w/-]+(?:\.[\w-]+)+\b/g, '文件'));
   const reviewOnly = !change && parts.some(asks);
   const checks: Criteria['checks'] = [];
-  const skipTests = noTests.test(goal) || /只(?:允许|能)?用[^，。\n]*(?:readFile|editFile|writeFile)(?![a-z])(?![^，。\n]*executeCommand)/i.test(goal);
+  const skipTests = noTests.test(actions) || /只(?:允许|能)?用[^，。\n]*(?:readFile|editFile|writeFile)(?![a-z])(?![^，。\n]*executeCommand)/i.test(goal);
   if (!preference) {
-    if (!skipTests && runTests.test(request.replace(/(?:不改|不修改|保留|不要改|不要修改)测试/g,''))) checks.push('test');
+    if (!skipTests && runTests.test(request)) checks.push('test');
     if (/运行构建|构建通过|编译通过|跑构建|npm run build|修复构建/i.test(request)) checks.push('build');
     if (/类型检查|typecheck|tsc --noEmit/i.test(request)) checks.push('typecheck');
     if (/\blint\b/i.test(request)) checks.push('lint');
   }
   const targets = change ? Array.from(request.matchAll(/(?:修复|修改|编辑|新建|创建|写入|更新|重构|优化|删除|\b(?:edit|modify|create|fix|update|delete|remove))\s*(?:文件\s*)?[\x60"']?(?:\.\/)?([\w/-]+(?:\.[\w-]+)*\.(?:[cm]?[jt]sx?|py|go|rs|md|txt|css|html|json|toml|ini|csv|ya?ml|java))\b/gi), match => match[1]!) : [];
-  const readOnly = noWrites.test(goal) || (reviewOnly && !checks.length);
+  const readOnly = noWrites.test(actions) || (reviewOnly && !checks.length) || preservationOnly(goal);
   return { change, checks, targets, readOnly, skipTests,
     behavior: change && repair.test(goal) && !/仅改注释|只改注释|(?:修改|优化|更新|修复)(?:一下)?(?:文档|注释|排版|格式|错别字|README)/i.test(goal) };
 }

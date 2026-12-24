@@ -6,6 +6,8 @@ import { diffChars, diffLines } from 'diff';
 import { z } from 'zod';
 import { workspacePath } from '../tools/workspace.js';
 import { mappedHits, runtimePoints, type Target } from './typescriptCoverage.js';
+import { callRemovals } from './callRemovals.js';
+import { substantive } from './evidence.js';
 
 const range = z.object({ startOffset: z.int().nonnegative(), endOffset: z.int().positive(), count: z.int().nonnegative() });
 const coverage = z.object({ result: z.array(z.object({
@@ -46,10 +48,11 @@ function executed(ranges: Range[], offset: number) {
   return !!closest?.count;
 }
 
-function points(before: string | null, after: string) {
+function points(path: string, before: string | null, after: string) {
   const positions = new Set<number>();
   let offset = 0;
   let removed = '';
+  let hasDeletion = false;
   // Compare only changed hunks character by character. Equal lines need no work.
   for (const hunk of diffLines(before ?? '', after)) {
     if (hunk.removed) {
@@ -58,14 +61,24 @@ function points(before: string | null, after: string) {
     }
     if (hunk.added) {
       for (const part of diffChars(removed, hunk.value)) {
-        if (part.removed) continue;
+        if (part.removed) {
+          hasDeletion = true;
+          continue;
+        }
         if (part.added) {
           for (const match of part.value.matchAll(/[\p{L}\p{N}_$]+|[^\s{}();,]/gu)) positions.add(offset + match.index);
         }
         offset += part.value.length;
       }
-    } else offset += hunk.value.length;
+    } else {
+      hasDeletion ||= !!removed;
+      offset += hunk.value.length;
+    }
     removed = '';
+  }
+  if ((hasDeletion || removed) && before?.includes('(') && after.includes('(')) {
+    for (const pos of callRemovals(path, before, after)) positions.add(pos);
+    return [...positions].sort((a,b) => a-b);
   }
   return [...positions];
 }
@@ -76,10 +89,11 @@ export function capture(root: string, changes: ReadonlyMap<string,Change>, canRe
   let typescript = false;
   for (const [path, change] of changes) {
     const ts = /\.[cm]?tsx?$/.test(path) && !/\.d\.[cm]?ts$/.test(path);
-    if (change.after === null || !(ts || /\.[cm]?js$/.test(path)) || realpathSync(change.root) !== workspace) continue;
+    if (change.after === null || !(ts || /\.[cm]?js$/.test(path)) || !canRead(path) || realpathSync(change.root) !== workspace) continue;
     const file = workspacePath(path, root);
     if (!readFileSync(file).equals(Buffer.from(change.after))) throw new Error('检查前文件已变更 · ' + path);
-    const changed = points(change.before, change.after);
+    if (!substantive(path,change.before,change.after)) continue;
+    const changed = points(path, change.before, change.after);
     const offsets = ts ? runtimePoints(path, change.after, changed) : changed;
     typescript ||= ts;
     if (offsets.length) targets.set(pathToFileURL(file).href, { path, offsets, text: change.after });
