@@ -40,7 +40,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           cache_dir=$(node -p "require('node:path').join(require('node:os').tmpdir(), 'cyt-swift-modules')")
-          swift -module-cache-path "$cache_dir" -e 'import Foundation; import AppKit; import Vision; import ScreenCaptureKit'
+          swift -module-cache-path "$cache_dir" -e 'import Foundation; import AppKit; import ApplicationServices'
       - name: Run regression tests including real Python, TypeScript and Go projects
         run: npm test
       - run: npm run verify:package

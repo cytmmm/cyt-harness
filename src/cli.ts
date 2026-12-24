@@ -1,9 +1,10 @@
 #!/usr/bin/env node
+import { enabledPlugins } from './plugins/registry.js';
 import { experience } from './agent/experience.js';
 import { conversation } from './agent/conversation.js';
 import { actions } from './agent/actions.js';
 import { storage } from './personal/storage.js';
-import { init, localHelp, loadSettings, doctor, onboarding } from './setup.js';
+import { init, localHelp, loadSettings, doctor, onboarding, startupModel } from './setup.js';
 import { projectOptions, projectStatus, resetProject } from './projectSetup.js';
 import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
@@ -75,7 +76,6 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
   const active = privateMode ? privateSession : session;
   const checkpoints = privateMode ? local : regular;
   const context = { ...options, profile, session: active, allowedTools: privateMode ? restricted : allowedTools, checkpoints,
-    desktopProgress: (text: string) => controls.onEvent?.({ type: 'desktopProgress', text }),
     notify: (text: string) => controls.onEvent?.({ type: 'notice', text }) };
   const shortcut = line.startsWith('/') ? undefined : await conversation(line, checkpoints, context);
   if (shortcut?.answer !== undefined) return stripVTControlCharacters(redact(shortcut.answer));
@@ -183,7 +183,6 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
     const result = personalCommand(line, profile, router, context);
     if (result !== undefined) {
       if (command === '/model' && action) lastAutoRoute = undefined;
-      if (command === '/model' && (router.mode === 'private' || router.custom === 'private')) runtime.wechat.stop();
       if (!action && !privateMode && (command === '/dna' || command === '/lessons')) {
         const history = checkpoints.history(context);
         return [result, command === '/dna' ? insights(history, profile) : recoveries(history)].filter(Boolean).join('\n');
@@ -198,16 +197,13 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
   if (command === '/permissions') {
     if (!id && action === 'project') return projectStatus(profile);
     if (!id && action === 'reset-project') return resetProject(profile);
-    if (!id && action === 'desktop') {
-      const grants = profile.desktopGrants().map(app => app === null ? '列出运行应用' : '操作应用 · ' + app);
-      return grants.length ? ['本项目始终允许', ...grants, '/permissions reset-desktop 清除授权'].join('\n') : '本项目没有桌面授权';
+    const plugins = enabledPlugins();
+    const plugin = plugins.find(p => p.permissions.some(([key]) => key === action));
+    if (!id && action && plugin) return plugin.manage(action, profile);
+    if (id || (action && !commandMode.safeParse(action).success)) {
+      const extra = plugins.flatMap(p => p.permissions.map(([key]) => '|' + key)).join('');
+      throw new Error('用法 /permissions [auto|strict|trusted|project|reset-project' + extra + ']');
     }
-    if (!id && action === 'reset-desktop') {
-      runtime.wechat.stop();
-      profile.resetDesktopGrants();
-      return '已清除本项目的桌面授权';
-    }
-    if (id || (action && !commandMode.safeParse(action).success)) throw new Error('用法 /permissions [auto|strict|trusted|project|reset-project|desktop|reset-desktop]');
     if (action) executionMode = commandMode.parse(action);
     const policy = { ...context, commandMode: executionMode };
     const { notice, ...project } = await projectOptions(profile, policy, terminalSession, privateMode);
@@ -328,7 +324,6 @@ async function respond(input: string, runtime: Runtime, controls: Pick<AskOption
     },
   };
   if (route.offline) {
-    runtime.wechat.stop();
     call.autoMemory = false;
     call.archiveMemory = false;
     call.runtime = undefined;
@@ -416,6 +411,12 @@ async function main() {
   try {
     const zone = router.mode === 'private' || router.custom === 'private' ? 'private' : 'session';
     if (args[0] !== 'doctor' && args[0] !== '/doctor' && args[0] !== '/data') storage(profile, zone, '/data expire');
+    if (args[0] === 'setup' && args.length === 1) {
+      return console.log(await onboarding(profile, router, {
+        allowedTools, commandMode: executionMode, commands: configuredCommands(), buildImage: process.env.HARNESS_BUILD_IMAGE,
+        permission: request => askTools.has(request.name) ? 'ask' : 'allow',
+      }));
+    }
     if (args[0] === 'resume') {
       if (args.length < 2) throw new Error('用法 cyt resume 继续指令');
       const latest = (zone === 'private' ? local : regular).latest();
@@ -435,10 +436,7 @@ async function main() {
       return console.log(await respond(input, runtime));
     }
     terminalSession = true;
-    router = await onboarding(profile, router, {
-      allowedTools, commandMode: executionMode, commands: configuredCommands(), buildImage: process.env.HARNESS_BUILD_IMAGE,
-      permission: request => askTools.has(request.name) ? 'ask' : 'allow',
-    });
+    const initial = startupModel(router);
     const { interactive } = await import('./tui/app.js');
     const recent = router.mode === 'private' || router.custom === 'private' ? local : regular;
     const startup = process.env.HARNESS_AUTOSAVE === '0' ? undefined :
@@ -446,7 +444,7 @@ async function main() {
     const git = zone === 'session' && process.env.CYT_GIT_BRIEF !== '0' && process.env.HARNESS_AUTOSAVE !== '0'
       ? await projectBrief({ workspace: runtime.root, allowedTools, commandMode: executionMode,
         commands: configuredCommands(),
-        permission: req => askTools.has(req.name) ? 'ask' : 'allow' }, false) : '';
+        permission: req => askTools.has(req.name) ? 'ask' : 'allow' }, false, process.env.HARNESS_VERBOSE !== '1') : '';
     await interactive({
       timeline: () => {
         const localMode = router.mode === 'private' || router.custom === 'private';
@@ -477,8 +475,7 @@ async function main() {
       suggestion: () => profile.pending,
       currentSession: () => router.mode === 'private' || router.custom === 'private' ? privateSession : session,
       mode: () => router.mode === 'custom' ? router.custom : router.mode,
-      model: router.models[router.mode === 'custom' ? router.custom : router.mode]?.model ||
-        router.models.default?.model || '未配置模型',
+      model: initial.model, setupIssue: initial.issue && redact(initial.issue), canCalculate: !allowedTools || allowedTools.includes('calculate'),
       budget: Number(process.env.HARNESS_CONTEXT_BYTES ?? 65536),
       respond: (line, controls) => respond(line, runtime, {
         ...controls, stream: process.env.HARNESS_STREAM !== '0',

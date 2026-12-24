@@ -1,3 +1,6 @@
+import { enabledPlugins } from '../plugins/registry.js';
+
+const plugins = enabledPlugins().filter(plugin => plugin.supported);
 export type Option = { value: string; label: string; hint?: string; needsInput?: boolean };
 
 const catalog: [string, string, string?][] = [
@@ -17,14 +20,14 @@ const catalog: [string, string, string?][] = [
   ['overwrite', '覆盖文件', '文件名 内容'], ['exec', '运行工作区命令', '程序和参数'],
   ['search', '联网搜索', '关键词'], ['fetch', '读取网页正文', '网址'],
   ['http', '请求 HTTP API', '[方法] 网址 [JSON]'], ['grep', '搜索文件内容', '关键词'],
-  ...(process.platform === 'darwin' ? [['desktop', '操作 Mac 应用或查看辅助功能权限'] as [string, string]] : []),
+  ...plugins.map(plugin => plugin.command),
   ['permissions', '查看或切换命令权限模式'],
   ['calc', '快速计算', '84 / 4'], ['time', '查询时间'], ['help', '快捷键与命令'], ['exit', '退出会话'],
 ];
 export const builtins: Option[] = catalog.map(([name, label, hint]) => ({
   value: '/' + name, label, hint, needsInput: !!hint,
 }));
-export const common = ['/result','/history','/project','/me','/model','/jobs','/help','/exit']
+export const common = ['/help','/project','/result','/history','/doctor','/exit']
   .map(name => builtins.find(item => item.value === name)!);
 export const commands = builtins.map(item => item.value);
 
@@ -47,6 +50,7 @@ export function matchOptions(options: Option[], phrase: string) {
 
 export function subcommands(line: string, models: Record<string, string>): Option[] {
   const groups: Record<string, [string, string, string?][]> = {
+    '/help': [['all', '列出全部命令和快捷键']],
     '/buddy': [['on', '开启伙伴'], ['off', '关闭伙伴'], ['style', '更换外观', 'cat|bot|owl'], ['name', '给伙伴取名', '名字'], ['pet', '摸摸伙伴']],
     '/blackbox': [['replay','逐条回放操作','run-编号 [起始步骤] [倍速]'], ['retry','定位失败并重新规划','run-编号 [工具轮步骤]']],
     '/result': [['show','验证明细'], ['diff','文件差异'], ['undo','回退任务'], ['commit','仅提交当前任务','latest 提交说明']],
@@ -63,14 +67,8 @@ export function subcommands(line: string, models: Record<string, string>): Optio
       ...Object.entries(models).map(([name, model]): [string, string] =>
         [['quality','economy','private'].includes(name) ? name : 'custom ' + name, model]),
     ],
-    '/desktop': [
-      ['status', '检查辅助功能权限'], ['list', '列出运行应用'], ['open', '打开或激活应用', '应用名或 Bundle ID'],
-      ['inspect', '查看窗口控件', '应用名或 Bundle ID'], ['click', '点击控件', '应用 target'],
-      ['watch', '持续监听微信可见文字', '"当前会话名"'], ['unwatch', '停止微信监听'],
-      ['draft', '微信草稿 · 核对后填写', '"当前会话名" "单行文字"'],
-      ['setText', '替换输入框内容', '应用 target "文本"'],
-    ],
-    '/permissions': [['desktop', '查看本项目的桌面授权'], ['reset-desktop', '清除本项目的桌面授权'], ['auto', '低风险自动执行，其余按需授权'], ['strict', '仅允许完整白名单'], ['trusted', '信任项目脚本、构建与测试']],
+    ...Object.fromEntries(plugins.map(p => ['/' + p.command[0], p.actions])),
+    '/permissions': [['project', '查看项目测试授权'], ['reset-project', '撤销项目测试授权'], ...plugins.flatMap(p => p.permissions), ['auto', '低风险自动执行，其余按需授权'], ['strict', '仅允许完整白名单'], ['trusted', '信任项目脚本、构建与测试']],
     '/todo': [['add','添加待办','内容'], ['start','开始任务','序号'], ['done','完成任务','序号'], ['clear','清空待办']],
     '/memory': [['search','搜索记忆','关键词'], ['read','按编号读取','完整编号'], ['save','保存记忆','标题 原文']],
     '/rules': [['list','列出所有规则'], ['add project','添加项目候选','规则内容'], ['add personal','添加个人候选','偏好'],

@@ -1,6 +1,8 @@
 import test from '../test-support/case.mjs';
 import assert from 'node:assert/strict';
-import { ask, createSession, dispatchTool } from '../dist/index.js';
+import { ask as run, createSession, dispatchTool } from '../dist/index.js';
+
+const ask = (prompt, options) => run(prompt, { allowedTools: ['calculate','writeFile'], ...options });
 import { createRunLimits, runSettings } from '../dist/runLimits.js';
 import { fixture, toolRequest, temporaryWorkspace } from '../test-support/fixture.mjs';
 

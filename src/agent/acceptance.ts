@@ -2,16 +2,19 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { workspacePath } from '../tools/workspace.js';
 import type { ToolContext } from '../tools/buildTool.js';
-import { z } from 'zod';
+import { mayHaveSideEffects } from './operations.js';
+import { planChecks } from './checkPlan.js';
+import type { Report, Attempt, Supplement, ScriptReceipt, WriteReceipt } from './deliveryReport.js';
+export { report, formatReport, type Report } from './deliveryReport.js';
 import { directTestTargets, sameTests, type TestSource } from './testSources.js';
 import { createTwoFilesPatch } from 'diff';
-import { contract, assessment, review, assess, stepLabels, type Contract, type Review, type Assessment } from './contract.js';
-import { criteria, inferCriteria, type Criteria } from './intent.js';
+import { assess, stepLabels, type Contract, type Review, type Assessment } from './contract.js';
+import { inferCriteria, type Criteria } from './intent.js';
 import { sourceFile, substantive, testFile, selectTest } from './evidence.js';
 export { criteria, inferCriteria, type Criteria } from './intent.js';
 import { capture, mergeCoverage, type PartialMatch, type Match, type Change } from './coverage.js';
 import { checkDependencies, dependencies } from './boundaryModules.js';
-import { examples, type Examples } from './boundaries.js';
+import { type Examples } from './boundaries.js';
 import { signature } from '../runLimits.js';
 import { limitedChecks, onceRequested, preserveTests, preservationOnly, restrictedCommand, withinScope } from './taskScope.js';
 
@@ -25,50 +28,8 @@ export class CheckFailure extends Error {
   }
 }
 
-const writeReceipt = z.object({
-  path: z.string(), action: z.enum(['create','edit','delete']),
-  mode: z.enum(['create','overwrite','append','editFile','command']).optional(),
-  round: z.int().positive().optional(),
-});
-type WriteReceipt = z.infer<typeof writeReceipt>;
-const scriptReceipt = z.object({
-  program: z.enum(['node','python','python3']), script: z.string(), paths: z.array(z.string()),
-  overlapping: z.boolean(), round: z.int().positive().optional(),
-});
-const supplement = examples.extend({ path:z.string(), argv:z.array(z.string()), passed:z.boolean(), current:z.boolean(),
-  lines:z.array(z.int().positive()), issue:z.string() });
-export const report = z.object({
-  supplements:z.array(supplement).optional(),
-  scripts: z.array(scriptReceipt).optional(),
-  checkHistory: z.array(z.object({ argv: z.array(z.string()), passed: z.boolean(), writes: z.int().nonnegative() })).optional(),
-  writes: z.array(writeReceipt).optional(), tools: z.array(z.string()).optional(),
-  state: z.enum(['执行中','等待确认','待验证','完成','失败','中断']).optional(),
-  contract: contract.optional(), assessment: z.array(assessment).optional(), review: review.optional(),
-  additions: z.array(z.string()).optional(),
-  evidence: z.array(z.object({
-    argv: z.array(z.string()), current: z.boolean(), passed: z.boolean(),
-    matches: z.array(z.object({ path: z.string(), lines: z.array(z.int().positive()) })),
-  })).optional(),
-  gaps: z.array(z.string()).default([]),
-  outcome: z.enum(['unverified','verified','written','blocked','answer']).optional(),
-  pendingChecks: z.array(z.array(z.string())).default([]), impact: z.array(z.string()).default([]),
-  goal: z.string(), criteria, stage: z.string(), files: z.array(z.string()), checks: z.array(z.string()),
-  missing: z.array(z.string()), recoveries: z.number(), verified: z.boolean(), plan: z.array(z.string()),
-});
-export type Report = z.infer<typeof report>;
-export function formatReport(r: Report) {
-  const details = r.contract ? ['目标 · ' + r.contract.goal,
-    ...r.contract.constraints.map(s => '约束 · ' + s), ...r.contract.deliverables.map(s => '交付 · ' + s),
-    ...(r.assessment?.map(row => [row.state, row.expect, row.reason, ...row.evidence].filter(Boolean).join(' · ')) ??
-      r.contract.acceptance.map(item => '待验收 · ' + item.expect)),
-    ...(r.review?.omissions.map(item => '遗漏 · ' + item) ?? [])] : [];
-  return [r.stage + ' · ' + r.goal, ...details, ...(!r.evidence ? ['旧记录未保存检查与改动位置的关联'] : []), ...r.plan, '文件 · ' + (r.files.join('、') || '未记录写入'),
-    ...r.checks, ...r.gaps.map(item => '待验证 · ' + item), ...r.impact, ...r.missing.map(reason => '待核对 · ' + reason),
-    '调整策略 ' + r.recoveries + ' 次'].join('\n');
-}
-
 type BoundarySources = Map<string, { files:TestSource[]; check:()=>void }>;
-type Receipt = { sources:BoundarySources; partial: PartialMatch[]; kind: Check; output: string; tests: TestSource[]; argv: string[]; passed: boolean; current: boolean; matches: Match[] };
+type Receipt = { root?: string; sources:BoundarySources; partial: PartialMatch[]; kind: Check; output: string; tests: TestSource[]; argv: string[]; passed: boolean; current: boolean; matches: Match[] };
 export class Delivery {
   readonly files = new Set<string>();
   private uncertain = new Set<string>();
@@ -80,12 +41,11 @@ export class Delivery {
   }
   needsConfirmation(name: string, path?: string) {
     return this.uncertain.has(this.operation(name, { path })) &&
-      (/^(?:writeFile|editFile|executeCommand|backgroundRun|desktopControl|httpRequest|subAgent|teamSend|taskWorktree|cronCreate)$/.test(name) ||
-        name.startsWith('mcp__'));
+      mayHaveSideEffects(name);
   }
-  private supplements: z.infer<typeof supplement>[] = [];
+  private supplements: Supplement[] = [];
   private receipts = new Map<string, Receipt>();
-  private checkHistory: { argv: string[]; passed: boolean; writes: number }[] = [];
+  private checkHistory: Attempt[] = [];
   private attempts = new Set<string>();
   private failures = new Set<string>();
   private corrections = new Set<string>();
@@ -98,7 +58,7 @@ export class Delivery {
   private previousReview = new Set<string>();
   private reviewBlocked = false;
   private writes: WriteReceipt[] = [];
-  private scripts: z.infer<typeof scriptReceipt>[] = [];
+  private scripts: ScriptReceipt[] = [];
   private startedChecks = new Set<string>();
   private startedScripts = new Set<string>();
   private checkAttempted(argv: readonly string[]) {
@@ -190,17 +150,32 @@ export class Delivery {
   restore(previous: Report) {
     this.retries = previous.recoveries;
     this.tools = new Set(previous.tools);
-    this.checkHistory = [...previous.checkHistory ?? []];
+    this.checkHistory = structuredClone(previous.checkHistory ?? []);
+    this.failures = new Set(previous.unresolvedTools ?? []);
     this.scripts = structuredClone(previous.scripts ?? []);
     this.writes = this.writes.map((write, i) => {
       const old = previous.writes?.[i];
       return old && old.path === write.path && old.action === write.action ? old : write;
     });
-    this.roundOffset = this.writes.reduce((last, write) => Math.max(last, write.round ?? 0), 0);
+    this.roundOffset = [...this.writes, ...this.checkHistory, ...this.scripts]
+      .reduce((last, entry) => Math.max(last, entry.round ?? 0), 0);
     this.instructions = [...previous.additions ?? []];
     this.requirements = previous.contract;
     this.plan = previous.plan;
     this.impact = previous.impact;
+    // Old checks are obligations, never current proof or new failed attempts.
+    for (const argv of previous.pendingChecks) {
+      const kind = checkKind(argv);
+      if (!kind || (kind === 'test' && this.target.skipTests)) continue;
+      const key = JSON.stringify(argv);
+      this.receipts.set(key, { argv, kind, current: false, passed: false, matches: [], tests: [],
+        output: '', partial: [], sources: new Map() });
+      this.unresolved.add(key);
+    }
+    if (this.unresolved.size || this.failures.size) {
+      this.active = true;
+      this.update('已恢复任务，需重新核对证据');
+    }
   }
   private plan: string[] = [];
   private target: Criteria;
@@ -348,6 +323,11 @@ export class Delivery {
     return gaps;
   }
   get needsEvidence() { return !!this.gaps.length; }
+  awaitInput(reason: string) {
+    const report = this.snapshot();
+    this.emit({ ...report, state: '等待确认', stage: '等待补充项目资料', outcome: 'unverified',
+      verified: false, gaps: [...report.gaps, reason] });
+  }
   pendingSummary() {
     const gaps = this.gaps;
     const guidance = !this.target.skipTests && gaps.some(g => g.includes('未覆盖分支所在行'))
@@ -376,12 +356,16 @@ export class Delivery {
     this.plan = ['核对目标与项目现状', ...(this.target.change ? ['实施改动并回读'] : []),
       ...this.target.checks.map(k => '验证 ' + k), '交付实际结果'];
   }
-  steer(text: string) {
+  setInitialIntent(target: Criteria) {
+    this.target = structuredClone(target);
+    this.active = target.change || !!target.checks.length;
+    this.replan();
+  }
+  steer(text: string, next = inferCriteria(text)) {
     this.instructions.push(text);
     for (const item of this.supplements) item.current=false;
     this.requirements = undefined;
     this.invalidate();
-    const next = inferCriteria(text);
     if (!preservationOnly(text) && (next.readOnly || /改成只|只需/.test(text))) {
       const skipTests = next.skipTests || (this.target.skipTests && !next.checks.includes('test'));
       this.target = { ...next, skipTests };
@@ -440,21 +424,35 @@ export class Delivery {
     };
   }
   verifyFiles() {
-    for (const [path, value] of this.expected) {
-      const file = workspacePath(path, value.root);
-      const exists = lstatSync(file, { throwIfNoEntry: false });
-      if (value.after === null ? exists : !exists || !readFileSync(file).equals(Buffer.from(value.after))) {
-        throw new Error('现场文件已变更，需重新核对 · ' + path);
+    this.checked = false;
+    try {
+      for (const [path, value] of this.expected) {
+        const file = workspacePath(path, value.root);
+        const exists = lstatSync(file, { throwIfNoEntry: false });
+        if (value.after === null ? exists : !exists || !readFileSync(file).equals(Buffer.from(value.after))) {
+          throw new Error('现场文件已变更，需重新核对 · ' + path);
+        }
       }
-    }
-    const root = this.expected.values().next().value?.root;
-    if (root) for (const receipt of this.receipts.values()) {
-      if (receipt.passed && receipt.current) {
-        sameTests(root, receipt.tests);
+      for (const receipt of this.receipts.values()) {
+        if (!receipt.passed || !receipt.current) continue;
+        const root = receipt.root ?? this.expected.values().next().value?.root;
+        if (root) sameTests(root, receipt.tests);
         for (const part of receipt.partial) receipt.sources.get(part.path)?.check();
       }
+      this.checked = true;
+    } catch (error) {
+      this.invalidate();
+      this.expireChecks();
+      this.update('现场已变化，验证证据失效');
+      throw error;
     }
-    this.checked = true;
+  }
+  private expireChecks() {
+    for (const item of this.supplements) item.current = false;
+    for (const [key, r] of this.receipts) {
+      r.current = false;
+      if (r.kind !== 'test' || !this.target.skipTests) this.unresolved.add(key);
+    }
   }
   write(root: string, raw: string, before: string | null, after: string | null, mode?: WriteReceipt['mode']) {
     if (before === after) return;
@@ -475,24 +473,25 @@ export class Delivery {
     this.checked = false;
     this.invalidate();
     this.version++;
-    for (const item of this.supplements) item.current = false;
-    for (const [key, r] of this.receipts) {
-      r.current = false;
-      if (r.kind !== 'test' || !this.target.skipTests) this.unresolved.add(key);
-    }
+    this.expireChecks();
     this.update('已写入，核对影响范围');
   }
-  record(argv: string[], passed: boolean, start: number, output: string, matches: Match[] = [], tests: TestSource[] = [], partial: PartialMatch[] = [], sources:BoundarySources = new Map()) {
+  record(argv: string[], passed: boolean, start: number, output: string, matches: Match[] = [], tests: TestSource[] = [], partial: PartialMatch[] = [], sources:BoundarySources = new Map(),
+      execution: { root?: string; exitCode?: number; timeout?: boolean } = {}) {
     const kind = checkKind(argv);
     if (!kind) return;
     this.active = true;
     const key = JSON.stringify(argv);
     const empty = kind === 'test' && emptySuite(output, argv);
     const current = start === this.version;
-    if (start >= 0) this.checkHistory.push({ argv, passed: passed && !empty, writes: this.writes.length });
+    if (start >= 0) this.checkHistory.push({
+      argv: [...argv], passed: passed && !empty && current, writes: this.writes.length,
+      round: this.round, revision: start, digest: signature(output), exitCode: execution.exitCode,
+      result: execution.timeout ? 'timeout' : !current ? 'changed' : !passed ? 'failed' : empty ? 'empty' : 'passed',
+    });
     this.invalidate();
     for (const item of this.supplements) if (item.passed && JSON.stringify(item.argv) === key) item.current = false;
-    this.receipts.set(key, { sources, kind, output, tests, partial, argv, passed: passed && !empty, current, matches });
+    this.receipts.set(key, { root: execution.root, sources, kind, output, tests, partial, argv, passed: passed && !empty, current, matches });
     if (!passed || empty || !current) this.unresolved.add(key);
     else if (current) this.unresolved.delete(key);
     this.update(!current ? '检查期间文件变化，需重验' : empty ? '未发现测试' : passed ? '检查通过' : '分析失败原因');
@@ -558,44 +557,11 @@ export class Delivery {
     if (this.limitedChecks && this.receipts.size && ![this.goal,...this.instructions].some(restrictedCommand)) {
       commands = commands.filter(cmd => this.receipts.has(JSON.stringify(cmd)) || this.explicitlyRequested(cmd));
     }
-    const unresolved = [...this.unresolved].filter(key => {
-      const receipt = this.receipts.get(key)!;
-      return !receipt.current;
-    }).map(key => this.receipts.get(key)!.argv);
-    const required = new Set(this.target.checks);
-    if (this.automatic) required.add('test');
-    // A passing unrelated test never discharges a more specific authorized check.
-    if (this.automatic && this.uncovered.length) {
-      const candidates = commands.filter(c => checkKind(c) === 'test');
-      for (const path of this.uncovered) {
-        const related = candidates.filter(cmd => this.related.get(JSON.stringify(cmd))?.has(path));
-        const preferred = selectTest(related.length ? related : candidates, [path]);
-        const next = preferred && !this.receipts.get(JSON.stringify(preferred))?.current ? preferred :
-          related.find(cmd => !this.receipts.get(JSON.stringify(cmd))?.current);
-        if (next && !unresolved.some(cmd => JSON.stringify(cmd) === JSON.stringify(next))) unresolved.push([...next]);
-      }
-    }
-    if (this.automatic && !this.limitedChecks) {
-      const partial = new Set([...this.receipts.values()].filter(r=>r.passed && r.current).flatMap(r=>r.partial.map(p=>p.path)));
-      for (const path of this.uncovered.filter(p=>partial.has(p))) {
-        for (const cmd of commands) {
-          if (checkKind(cmd)!=='test' || cmd[0]!=='node') continue;
-          const base = posix.parse(path).name;
-          if (!cmd.some(arg=>posix.dirname(posix.normalize(arg))===posix.dirname(path) &&
-              posix.basename(arg).startsWith(base+'.') && testFile(arg))) continue;
-          const key=JSON.stringify(cmd);
-          if (!this.receipts.get(key)?.current && !unresolved.some(item=>JSON.stringify(item)===key)) unresolved.push([...cmd]);
-        }
-      }
-    }
-    for (const kind of required) {
-      if (unresolved.some(cmd => checkKind(cmd) === kind) || [...this.unresolved].some(key => this.receipts.get(key)!.kind === kind)) continue;
-      const candidates = commands.filter(c => checkKind(c) === kind);
-      const selected = kind === 'test' ? selectTest(candidates, [...this.files]) : candidates.length === 1 ? candidates[0] : undefined;
-      if (selected && ![...this.receipts.values()].some(r => r.kind === kind && r.current && r.passed))
-        unresolved.push([...selected]);
-    }
-    return unresolved.filter(cmd=>commands.some(c=>JSON.stringify(c)===JSON.stringify(cmd)));
+    return planChecks(commands, {
+      receipts: this.receipts, unresolved: this.unresolved, automatic: this.automatic,
+      limitedChecks: this.limitedChecks, uncovered: this.uncovered, related: this.related,
+      files: this.files, checks: this.target.checks,
+    });
   }
   challenge(missing: string[]) {
     const key = signature([this.instructions, [...this.expected].sort(), missing]);
@@ -626,7 +592,7 @@ export class Delivery {
       : this.changed || this.failedInspection.length ? 'unverified' : 'answer';
     return { state: this.state, supplements:structuredClone(this.supplements), scripts: structuredClone(this.scripts), checkHistory: structuredClone(this.checkHistory), tools: [...this.tools], writes: structuredClone(this.writes), contract: structuredClone(this.requirements), assessment: structuredClone(this.items),
       review: structuredClone(this.preview), additions: [...this.instructions],
-      outcome, evidence, gaps: this.gaps, pendingChecks: [...this.receipts.values()].filter(r => !this.target.skipTests || r.kind !== 'test').map(r => r.argv), impact: this.impact,
+      outcome, evidence: structuredClone(evidence), unresolvedTools: [...this.failures], gaps: this.gaps, pendingChecks: [...this.receipts.values()].filter(r => !this.target.skipTests || r.kind !== 'test').map(r => [...r.argv]), impact: [...this.impact],
       goal: this.goal, stage: this.stage, criteria: structuredClone(this.target), files: [...this.files], checks,
       missing, recoveries: this.retries, verified, plan: [...this.plan] };
   }

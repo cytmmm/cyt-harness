@@ -49,7 +49,6 @@
     "dist/**/*.d.ts",
     ".harness/prompts.yaml",
     "src/desktop/macos.swift",
-    "src/desktop/wechat.swift",
     "CHANGELOG.md"
   ]
 }

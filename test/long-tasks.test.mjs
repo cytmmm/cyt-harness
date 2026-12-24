@@ -110,7 +110,7 @@ test('回复截断后的临时输出上限不泄漏到下一工具轮',async t=>
   const {model,requests}=await fixture(t,[
     {content:'不完整',finish:'length'},toolRequest('calculate',{left:2,operator:'+',right:1}),{content:'3'},
   ]);
-  assert.equal(await ask('计算',{model}),'3');
+  assert.equal(await ask('计算',{model,allowedTools:['calculate']}),'3');
   assert.deepEqual(requests.map(r=>r.max_tokens),[8192,65536,8192]);
 });
 

@@ -105,7 +105,7 @@ test('DeepSeek 流式响应保留工具协议字段，仅向界面发送可见�
       { headers: { 'Content-Type': 'text/event-stream' } });
   });
   const workspace = temporaryWorkspace(t);
-  const answer = await ask('计算', { model, workspace, stream: true, onEvent: event => events.push(event) });
+  const answer = await ask('计算', { model, workspace, allowedTools: ['calculate'], stream: true, onEvent: event => events.push(event) });
   assert.equal(answer, '答案是 21');
   assert.equal(events.at(-1).cached, 256);
   assert.equal(events.at(-1).missed, 44);

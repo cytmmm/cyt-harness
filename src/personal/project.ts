@@ -9,7 +9,7 @@ async function run(ctx: ToolContext, command: string, ...args: string[]) {
   return result.stdout.trim();
 }
 
-export async function projectBrief(ctx: ToolContext, ci: boolean) {
+export async function projectBrief(ctx: ToolContext, ci: boolean, compact = false) {
   if (!ctx.workspace || !existsSync(join(ctx.workspace, '.git'))) return 'Git · 当前工作区根目录没有仓库';
   if (ctx.allowedTools && !ctx.allowedTools.includes('executeCommand')) return 'Git / CI · 当前权限未开放命令';
   const lines: string[] = [];
@@ -23,10 +23,19 @@ export async function projectBrief(ctx: ToolContext, ci: boolean) {
   }
   await section('Git 工作区', async () => {
     const status = await run(ctx, 'git', 'status', '-sb');
+    if (!ci && compact) {
+      const changes = status.split('\n').slice(1);
+      const conflicts = changes.filter(line => /^(UU|AA|DD|DU|UD|AU|UA) /.test(line)).length;
+      return [changes.length ? changes.length + ' 项未提交' : '干净', conflicts && conflicts + ' 项冲突'].filter(Boolean).join(' · ');
+    }
     if (status.split('\n').length > 1) plan.push('先核对未提交的文件，再开始新改动');
     if (/^(UU|AA|DD|DU|UD|AU|UA) /m.test(status)) plan.unshift('优先处理 Git 合并冲突');
     return status;
   });
+  if (!ci && compact) {
+    const summary = lines[0]!;
+    return summary === 'Git 工作区\n干净' ? '' : summary.replace('\n', ' · ');
+  }
   if (ci) {
     await section('昨天以来的提交', () => run(ctx, 'git', 'log', '--since=yesterday.midnight', '--oneline'));
     await section('当前提交的 GitHub Actions', async () => {

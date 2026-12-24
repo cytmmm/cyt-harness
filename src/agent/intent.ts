@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { withoutPreservation, preservationOnly } from './taskScope.js';
+import { withoutPreservation, preservationOnly, restrictedCommand } from './taskScope.js';
 
 export const criteria = z.object({
   change: z.boolean(), checks: z.array(z.enum(['test','build','lint','typecheck'])),
@@ -15,13 +15,34 @@ const runTests = /\bnode\s+(?:--experimental-strip-types\s+)?--test(?:\s|$)|(?:�
 const noTests = /(?:不要|不必|不用|无需|禁止|先不|别|跳过|不)(?:再)?(?:执行|运行|跑)?(?:任何|所有|单元)?测试|(?:skip|without|do not run|don't run)\s+(?:the\s+)?tests?\b|只用[^。]*文件工具/i;
 const noWrites = /(?:不要|不必|不用|无需|禁止|先不|别)(?:再)?(?:修改|改|写|动)(?!测试|用例)|只(?:读|分析|看|解释|检查|排查|给建议)|read.only|do not (?:edit|modify|write)|don't (?:edit|modify|write)/i;
 
-export function inferCriteria(input: string): Criteria {
+// Local extraction identifies hard constraints and explicit instructions. A word
+// occurring inside a question is not itself an instruction to perform that action.
+const projectTerms = ['项目','仓库','代码','模块','工程','实现','系统','功能','架构','源码','程序','服务','接口','组件',
+  'project','repository','repo','codebase','module','implementation'];
+const polite = ['麻烦你','麻烦','请','先','直接','帮我','你来','然后','把','please '];
+
+function directChange(clause: string) {
+  let text = clause.trim().toLowerCase();
+  for (;;) {
+    const prefix = polite.find(p => text.startsWith(p));
+    if (!prefix) break;
+    text = text.slice(prefix.length).trimStart();
+  }
+  const imperative = action.exec(text)?.index === 0 ||
+    (['把','让'].some(prefix => clause.startsWith(prefix)) && action.test(text)) ||
+    (['writeFile','editFile'].some(name => clause.includes(name)) && action.test(text));
+  return imperative && !text.endsWith('?') && !text.endsWith('？');
+}
+
+export type IntentRoute = { criteria: Criteria; classify: boolean; requested: Criteria };
+
+export function routeIntent(input: string): IntentRoute {
   const goal = input.trim();
   const preference = /^(?:请)?(?:以后|今后|每次|记住|下次|这个项目要求)/.test(goal);
   const actions = withoutPreservation(goal);
   const parts = actions.split(/[,，。；;\n]|然后|并且|接着|再帮我|[再并](?=修|改|解决|优化|执行|运行)|\band then\b/i)
     .map(s => s.trim().replace(/^(?:请|帮我|麻烦|您|你)+/, '')).filter(Boolean);
-  const inquiry = /(?:为什么|为啥|如何实现的|刚才.*(?:什么|哪些)|能说说|解释一下|哪些地方变了|能否说明)/i;
+  const inquiry = /(?:为什么|为啥|如何实现的|刚才.*(?:什么|哪些)|能说说|解释一下|哪些地方变了|能否说明|(?:有什么|有哪些|有啥)(?:可以|值得|需要|可供|可)?(?:优化|改进|完善)(?:的)?(?:点|空间|地方|建议|方向)?[?？!！]*$)/i;
   const rewrite = /(?:这段话|这句话|以下文字|下面这段|这段文案).*(?:改成|改写|翻译|润色)|^(?:翻译|润色|改写)(?:这段|以下|下面)/;
   const asks = (part: string) => review.test(part) || inquiry.test(part) || rewrite.test(part);
   const actionable = parts.filter(p => !asks(p) && !noWrites.test(p));
@@ -37,7 +58,27 @@ export function inferCriteria(input: string): Criteria {
     if (/\blint\b/i.test(request)) checks.push('lint');
   }
   const targets = change ? Array.from(request.matchAll(/(?:修复|修改|编辑|新建|创建|写入|更新|重构|优化|删除|\b(?:edit|modify|create|fix|update|delete|remove))\s*(?:文件\s*)?[\x60"']?(?:\.\/)?([\w/-]+(?:\.[\w-]+)*\.(?:[cm]?[jt]sx?|py|go|rs|md|txt|css|html|json|toml|ini|csv|ya?ml|java))\b/gi), match => match[1]!) : [];
-  const readOnly = noWrites.test(actions) || (reviewOnly && !checks.length) || preservationOnly(goal);
-  return { change, checks, targets, readOnly, skipTests,
+  const restricted = noWrites.test(actions) || preservationOnly(goal);
+  const project = projectTerms.some(word => goal.toLowerCase().includes(word));
+  const question = request.endsWith('？') || request.endsWith('?');
+  const directedRepair = checks.length > 0 && targets.length > 0 && !question &&
+    actionable.some(part => part.includes('运行') || part.includes('执行'));
+  const direct = actionable.some(directChange) || restrictedCommand(request) || directedRepair;
+  const uncertain = !direct && (project || question || change);
+  // A grammatical request for a repair after a review is an explicit change.
+  const separateRequest = parts.some(asks) && actionable.some(part =>
+    part.startsWith('能不能') && directChange(part.slice(3, question ? -1 : undefined)));
+  const classify = !restricted && !preference && !reviewOnly && !separateRequest && uncertain;
+  const readOnly = restricted || (reviewOnly && !checks.length);
+  const local: Criteria = { change, checks, targets, readOnly, skipTests,
     behavior: change && repair.test(goal) && !/仅改注释|只改注释|(?:修改|优化|更新|修复)(?:一下)?(?:文档|注释|排版|格式|错别字|README)/i.test(goal) };
+  return { criteria: classify ? reviewCriteria(local) : local, classify, requested: local };
+}
+
+export function reviewCriteria(local: Criteria): Criteria {
+  return { ...local, change: false, checks: [], targets: [], readOnly: true, behavior: false };
+}
+
+export function inferCriteria(input: string): Criteria {
+  return routeIntent(input).criteria;
 }

@@ -99,7 +99,7 @@ test('子任务和主任务累计用量，不再发出超预算请求', async t 
   const { model,requests } = await fixture(t, [
     {...toolRequest('subAgent',{task:'分析目录'}), usage}, {content:'分析结束',usage},
   ]);
-  await assert.rejects(ask('查目录', {model,workspace:temporaryWorkspace(t),maxTokens:30}), /预算/);
+  await assert.rejects(ask('查目录', {model,allowedTools:['subAgent'],workspace:temporaryWorkspace(t),maxTokens:30}), /预算/);
   assert.equal(requests.length,2);
 });
 

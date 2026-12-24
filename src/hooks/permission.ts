@@ -1,27 +1,38 @@
 import { checkKind } from '../agent/acceptance.js';
 import { checkWrite } from '../personal/rules.js';
-import { planCommand, authorizeLaunch, commandSchema } from '../tools/commandPolicy.js';
+import { canQueryFind, planCommand, authorizeLaunch, commandSchema } from '../tools/commandPolicy.js';
 import type { PermissionRequest, ToolContext } from '../tools/buildTool.js';
 import type { ToolHook } from './registry.js';
+
+const reads = new Set(['loadTools','projectInfo','listDirectory','glob','searchFiles','readFile','resultRead','memoryRead','memorySearch',
+  'calculate','currentTime','todoWrite','loadSkill','taskList','teamList','backgroundStatus','backgroundList',
+  'cronList','webSearch','webFetch','compact']);
+
+export function inspectionCommands(context: ToolContext) {
+  return context.commands?.filter(argv => context.delivery?.explicitlyRequested(argv)) ?? [];
+}
+
+export function visibleForTask(name: string, context: ToolContext) {
+  return !context.delivery?.required.readOnly || reads.has(name) || name === 'httpRequest' ||
+    (name === 'executeCommand' && (canQueryFind(context) || inspectionCommands(context).length > 0));
+}
 
 export const permissionHook: ToolHook = {
   name: 'checkPermission',
   run({ tool, input, context }) {
     if (!tool.checkPermission(context)) throw new Error('没有执行权限 · ' + tool.name);
     const target = context.delivery?.required;
+    let plan: ReturnType<typeof planCommand> | undefined;
     if (target?.readOnly) {
-      const reads = ['projectInfo','listDirectory','glob','searchFiles','readFile','resultRead','memoryRead','memorySearch',
-        'calculate','currentTime','todoWrite','loadSkill','taskList','teamList','backgroundStatus','backgroundList',
-        'cronList','webSearch','webFetch','compact'];
       const httpRead = tool.name === 'httpRequest' && ['GET','HEAD'].includes(String((input as {method?: string})?.method ?? 'GET'));
       let inspection = false;
       if (tool.name === 'executeCommand') {
         const {command,args=[]} = commandSchema.parse(input);
         const argv = [command,...args];
-        inspection = !!context.commands?.some(c=>JSON.stringify(c)===JSON.stringify(argv)) &&
-          !!context.delivery?.explicitlyRequested(argv);
+        if (command === 'find') plan = planCommand(input, context);
+        inspection = !!plan?.findQuery || inspectionCommands(context).some(c => JSON.stringify(c) === JSON.stringify(argv));
       }
-      if (!reads.includes(tool.name) && !httpRead && !inspection) throw new Error('本次任务只读，禁止执行 · ' + tool.name);
+      if (!reads.has(tool.name) && !httpRead && !inspection) throw new Error('本次任务只读，禁止执行 · ' + tool.name);
     }
     const command = tool.name === 'executeCommand' || tool.name === 'backgroundRun';
     if (command && context.delivery) {
@@ -41,30 +52,15 @@ export const permissionHook: ToolHook = {
     const method = (input as { method?: unknown } | null)?.method ?? 'GET';
     const writes = tool.name === 'httpRequest' && method !== 'GET' && method !== 'HEAD';
     if (writes) request.reason = '将向外部服务发送请求，可能修改远程数据。';
-    const desktop = tool.name === 'desktopControl';
-    const action = (input as { action?: unknown } | null)?.action;
-    const confirmDesktop = desktop && action !== 'status' && action !== 'unwatch';
-    if (confirmDesktop) {
-      request.reason = action === 'watch' ? '持续截取微信窗口并用本地 OCR 检查已指定会话。新增可见文字显示在终端。用 /desktop unwatch 停止。' :
-        action === 'draft' ? '在本机截取微信窗口，核对会话、填写并复核草稿，不按发送键。' :
-        action === 'setText' ? '将替换指定输入框的全部内容。' :
-        action === 'inspect' || action === 'list' ? '读取应用信息，模型调用时会将结果传给当前模型。' :
-        '将在 Mac 上执行一次桌面操作。';
-    }
+    const approval = tool.approval?.(input);
+    if (approval) request.reason = approval.reason;
     const uncertain = context.delivery?.needsConfirmation(tool.name, path);
     const decision = context.permission ? context.permission(request) : 'allow';
     if (decision !== 'allow' && decision !== 'ask') throw new Error('没有执行权限 · ' + tool.name);
-    if (!uncertain && confirmDesktop && action !== 'draft' && action !== 'watch' && decision === 'allow' && context.profile) {
-      const profile = context.profile;
-      const app = action === 'list' ? null : (input as { app?: unknown } | null)?.app;
-      if (app === null || (typeof app === 'string' && app.trim())) {
-        const scope = app === null ? null : app.trim();
-        if (profile.desktopGrants().includes(scope)) return true;
-        request.always = {
-          label: scope === null ? '列出运行应用' : scope + ' 的打开、查看、点击和填字',
-          save: () => profile.allowDesktop(scope),
-        };
-      }
+    if (!uncertain && decision === 'allow' && context.profile && approval?.grant) {
+      const grant = approval.grant(context.profile);
+      if (grant === true) return true;
+      request.always = grant;
     }
     if (context.delivery?.limitedChecks && ['subAgent','teamSpawn','teamSend'].includes(tool.name)) {
       throw new Error('本次任务限定了检查范围，无法将执行权限交给其他 Agent');
@@ -77,7 +73,7 @@ export const permissionHook: ToolHook = {
         throw new Error('本次任务禁止运行测试');
       }
     }
-    const plan = command ? planCommand(input, context) : undefined;
+    if (command && !plan) plan = planCommand(input, context);
     if (plan) {
       request.workspace = plan.workspace;
       request.reason = plan.reason;
@@ -93,7 +89,7 @@ export const permissionHook: ToolHook = {
       delete request.grantKey;
       request.reason = '中断时此操作的结果不确定。核对当前状态后确认是否再次执行。' + (request.reason ?? '');
     }
-    if (!uncertain && decision === 'allow' && !plan?.reason && !writes && !confirmDesktop) return authorize(true);
+    if (!uncertain && decision === 'allow' && !plan?.reason && !writes && !approval) return authorize(true);
     if (!context.approve) throw new Error('需要用户确认 · ' + tool.name + (command ? '，请在交互终端审批或配置 HARNESS_COMMANDS' : ''));
     const allowed = context.approve(request);
     return allowed instanceof Promise ? allowed.then(authorize) : authorize(allowed);

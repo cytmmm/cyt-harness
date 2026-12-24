@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import type { ToolContext } from './buildTool.js';
+import { findQuery } from './findQuery.js';
 import { workspacePath } from './workspace.js';
 
 const argument = z.string().refine(value => !value.includes('\0'), '参数不能含空字符');
@@ -13,11 +14,27 @@ export function modeOf(ctx: ToolContext) {
   return commandMode.parse(ctx.commandMode ?? (ctx.commands === undefined ? 'auto' : 'strict'));
 }
 
+export function canQueryFind(ctx: ToolContext) {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return false;
+  const delivery = ctx.delivery;
+  if (delivery && [delivery.goal, ...delivery.additions].some(text =>
+    /(?:不要|禁止|不允许|别)(?:执行|运行)(?:任何)?(?:命令|脚本|find)|只(?:允许|能)?用.{0,12}文件工具|do not run commands/i.test(text))) return false;
+  return modeOf(ctx) !== 'strict' || !!ctx.commands?.some(argv => argv[0] === 'find' &&
+    findQuery(argv.slice(1), ctx.workspace ?? ctx.runtime?.root ?? process.cwd()));
+}
+
 export function describeCommands(ctx: ToolContext) {
   const mode = modeOf(ctx);
+  if (ctx.delivery?.required.readOnly) {
+    const available = ctx.commands?.filter(argv => ctx.delivery?.explicitlyRequested(argv) ||
+      (argv[0] === 'find' && canQueryFind(ctx) && findQuery(argv.slice(1), ctx.workspace ?? ctx.runtime?.root ?? process.cwd())));
+    return '只读任务。' + (mode !== 'strict' && canQueryFind(ctx) ?
+      '允许 find 查询工作区相对路径，支持 -name、-type、-maxdepth 等，跳过私密隐藏项，禁止跟随链接、执行或写入。' : '') +
+      (available?.length ? '允许的完整命令 ' + JSON.stringify(available) : '');
+  }
   const allowed = JSON.stringify(ctx.commands ?? defaultCommands);
   if (mode === 'strict') return '严格模式，仅允许完整命令 ' + allowed;
-  return mode + ' 模式。工作区内的 pwd、ls 和常用 git status 可直接执行，其他命令按需请求授权。' +
+  return mode + ' 模式。工作区内的 pwd、ls、只读 find 查询和常用 git status 可直接执行，其他命令按需请求授权。' +
     (mode === 'trusted' ? '项目构建、测试和本地脚本可直接运行。' : '') +
     (ctx.buildImage ? '常用构建和测试在临时容器内运行。' : '') + ' 预授权命令 ' + allowed;
 }
@@ -51,7 +68,7 @@ function localScript(command: string, args: string[], workspace: string) {
   return script;
 }
 
-export type Launch = { program: string; args: string[]; workspace: string };
+export type Launch = { program: string; args: string[]; workspace: string; findQuery?: boolean };
 type Plan = Launch & { reason?: string; mode: z.infer<typeof commandMode> };
 
 export function planCommand(raw: unknown, ctx: ToolContext): Plan {
@@ -62,10 +79,12 @@ export function planCommand(raw: unknown, ctx: ToolContext): Plan {
   const plan = { mode, workspace, program: command === 'node' ? process.execPath : command, args };
   const listed = (ctx.commands ?? defaultCommands).some(entry =>
     entry.length === argv.length && entry.every((part, i) => part === argv[i]));
-  if (mode === 'strict') {
-    if (!listed) throw new Error('严格模式下命令或参数未获授权，请检查 HARNESS_COMMANDS');
-    return plan;
+  if (mode === 'strict' && !listed) throw new Error('严格模式下命令或参数未获授权，请检查 HARNESS_COMMANDS');
+  if (command === 'find' && canQueryFind(ctx)) {
+    const query = findQuery(args, workspace);
+    if (query) return { ...plan, program: '/usr/bin/find', args: query, findQuery: true };
   }
+  if (mode === 'strict') return plan;
   if (lowRisk(command, args, workspace)) {
     // Pin system tools so a workspace executable on PATH cannot shadow a read-only command.
     if (command === 'git') return { ...plan, program: '/usr/bin/git',

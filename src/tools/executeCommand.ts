@@ -18,7 +18,7 @@ export const executeCommand = buildTool({
   async execute(input, context) {
     const argv = [input.command, ...input.args ?? []];
     const revision = context.delivery?.revision ?? 0;
-    const { program, args, workspace } = takeCommand(context);
+    const { program, args, workspace, findQuery } = takeCommand(context);
     const timeout = context.commandTimeoutMs ?? 60_000;
     if (!Number.isSafeInteger(timeout) || timeout < 0 || timeout > 2_147_483_647) {
       throw new Error('HARNESS_COMMAND_TIMEOUT_MS 须为 0 至 2147483647 的整数，0 表示禁用超时');
@@ -31,7 +31,7 @@ export const executeCommand = buildTool({
         path=>permits(context,'boundaryTests',{path})) : undefined;
     const coverage = checkKind(argv) === 'test' && program !== 'docker' ? context.delivery?.coverage(workspace, argv,
       path => !sensitivePath(path) && permits(context, 'readFile', { path })) : undefined;
-    const copy = context.delivery?.required.readOnly && program!=='docker' ? inspectCopy(workspace,context) : undefined;
+    const copy = context.delivery?.required.readOnly && !findQuery && program!=='docker' ? inspectCopy(workspace,context) : undefined;
     try {
       const options = processOptions(copy?.root ?? workspace);
       if (coverage) Object.assign(options.env, coverage.env);
@@ -40,7 +40,7 @@ export const executeCommand = buildTool({
           args[4] === '--json' && args[5] === 'workflowName,status,conclusion,url') {
         Object.assign(options.env, { HOME: homedir(), GH_CONFIG_DIR: process.env.GH_CONFIG_DIR, GH_PROMPT_DISABLED: '1' });
       }
-      const finish = copy ? undefined : watchCommand(workspace, context, '前台命令');
+      const finish = copy || findQuery ? undefined : watchCommand(workspace, context, '前台命令');
       let closed: Promise<void> | undefined;
       let changes;
       let result;
@@ -66,16 +66,20 @@ export const executeCommand = buildTool({
         context.delivery?.recordScript(interpreter, script, changes);
       }
       const details = coverage && 'details' in coverage ? coverage.details() : undefined;
-      context.delivery?.record(argv, true, revision, stdout + '\n' + stderr, details?.matches ?? coverage?.matches(), tests, details?.partial, sources);
+      context.delivery?.record(argv, true, revision, stdout + '\n' + stderr, details?.matches ?? coverage?.matches(), tests, details?.partial, sources, { root: workspace, exitCode: 0 });
       if (checkKind(argv) === 'test' && emptySuite(stdout + '\n' + stderr, argv)) throw new CheckFailure(argv, 0, stdout + stderr);
       return { exitCode: 0, stdout, stderr, ...(changes && { changes }) };
     } catch (error) {
       context.signal?.throwIfAborted();
       const failure = error as NodeJS.ErrnoException & { signal?: string; stderr?: string; stdout?: string; killed?: boolean };
-      if (failure.killed && timeout && failure.signal === 'SIGTERM') throw new Error('命令执行超时 · ' + timeout + 'ms');
+      if (failure.killed && timeout && failure.signal === 'SIGTERM') {
+        const reason = '命令执行超时 · ' + timeout + 'ms';
+        context.delivery?.record(argv, false, revision, reason, [], tests, [], sources, { root: workspace, timeout: true });
+        throw new Error(reason);
+      }
       if (checkKind(argv) && typeof failure.code === 'number' && !failure.signal && !failure.killed) {
         const output = (failure.stderr ?? '') + (failure.stdout ?? '');
-        context.delivery?.record(argv, false, revision, output);
+        context.delivery?.record(argv, false, revision, output, [], tests, [], sources, { root: workspace, exitCode: failure.code });
         throw new CheckFailure(argv, failure.code, output);
       }
       if (typeof failure.code !== 'number' && !failure.signal) throw error;

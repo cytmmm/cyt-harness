@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { Text, Box, useInput, useStdin, type Key } from 'ink';
 import { clean, mint, gold, muted, lilac } from './display.js';
-import { commands, common, type Option } from './commands.js';
+import { commands, type Option } from './commands.js';
 import stringWidth from 'string-width';
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -30,16 +30,17 @@ export function useEditorInput(handle: (input: string, key: Key) => void) {
 }
 
 export const help = [
-  '  /  搜命令或中文用途     @  选择文件路径     Ctrl+R  搜索历史',
-  '  ↑ ↓  移动选择     Tab  补全     Enter  确认     Esc  返回或中断',
-  '  Ctrl+L  时间轴     Ctrl+T  任务面板     Ctrl+U  清空输入     Ctrl+J  换行',
-  '  Ctrl+A / E  跳到首尾     Ctrl+D  退出',
-  '  执行中按 Enter 补充要求，Ctrl+P 暂停或继续，Esc 停止任务，确认框内 Esc 拒绝',
-  '  Ctrl+O 展开或收起执行明细，PgUp / PgDn 翻页',
-  '  任务结束后按 Ctrl+G 查看已保存的结果、差异和操作',
-  '  直接说「继续上次任务」「刚才为什么失败」「刚才改了什么」「撤销刚才的修改」',
-  '  /help all  查看全部命令',
-  '', ...common.map(x => '  ' + x.value.padEnd(15) + x.label + (x.hint ? '  ·  ' + x.hint : '')),
+  '直接描述任务，按 Enter 发送。试试「只读分析这个项目，怎么启动？」',
+  '输入 / 搜索命令，@ 选文件，Ctrl+J 换行。',
+  '执行中按 Enter 补充要求，Ctrl+P 暂停或继续，Esc 停止。',
+  'Ctrl+O 查看明细，Ctrl+G 查看已保存的结果，Ctrl+D 退出。',
+  '/doctor 检查配置，/help all 查看全部命令和快捷键。',
+].join('\n');
+
+export const shortcuts = [
+  '↑ ↓ 移动选择 · Tab 补全 · Enter 确认 · 授权框内 Esc 拒绝',
+  'Ctrl+R 搜历史 · Ctrl+L 时间轴 · Ctrl+T 任务面板',
+  'Ctrl+U 清空输入 · Ctrl+A / E 跳到首尾 · PgUp / PgDn 翻页',
 ].join('\n');
 
 export class Editor {
@@ -127,7 +128,7 @@ export function Composer({ editor, busy, cols, history, hint }: {
   const cursor = chars[editor.cursor] ?? ' ';
   const color = history ? gold : busy ? muted : mint;
   const rule = '─'.repeat(Math.max(0, cols - 1));
-  const placeholder = hint ?? (busy ? ' 可先写下一条，完成后按 Enter' : ' 描述任务，或输入 / 搜索命令');
+  const placeholder = hint ?? (busy ? ' 可先写下一条，完成后按 Enter' : ' 描述任务，按 Enter 发送');
   return <Box flexDirection="column">
     <Text color={color}>{rule}</Text>
     <Box paddingX={1}>

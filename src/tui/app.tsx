@@ -13,11 +13,13 @@ import type { AskOptions, HarnessEvent, Runtime, Session } from '../index.js';
 import { dispatchTool } from '../tools.js';
 import type { PermissionRequest } from '../tools/buildTool.js';
 import { taskSchema } from '../state.js';
-import { Editor, Composer, Picker, help, useEditorInput } from './editor.js';
+import { Editor, Composer, Picker, help, shortcuts, useEditorInput } from './editor.js';
 import { Approval, Message, clean, detail, preview, mint, gold, lilac, muted, type Entry } from './display.js';
 
 type Props = {
   startup?: string;
+  setupIssue?: string;
+  canCalculate?: boolean;
   timeline(): { name: string; goal: string; created: string; done: boolean; parent?: string;
     steps: { step: number; label: string; detail?: string; boundary: boolean }[] }[];
   buddy(): Buddy;
@@ -107,7 +109,7 @@ export function App(props: Props) {
   const editor = privateMode ? privateEditor : regular;
   const inputEditor = searching ? search : editor;
   const [, redraw] = useState(0);
-  const [entries, setEntries] = useState<Entry[]>(props.startup ? [{ kind: 'notice', text: props.startup }] : []);
+  const [entries, setEntries] = useState<Entry[]>([]);
   const [model, setModel] = useState(props.model);
   const [tokens, setTokens] = useState<number>();
   const [cache, setCache] = useState({ input: 0, cached: 0 });
@@ -129,7 +131,6 @@ export function App(props: Props) {
   const [details, setDetails] = useState(false);
   const [logPage, setLogPage] = useState(0);
   const [actions, setActions] = useState<Option[]>();
-  const [desktopStage, setDesktopStage] = useState('');
   const [active, setActive] = useState<Tool[]>([]);
   const pending = useRef<Decision[]>([]);
   const grants = useRef(new Set<string>());
@@ -197,7 +198,6 @@ export function App(props: Props) {
   useEffect(() => {
     const resize = () => redraw(n => n + 1);
     stdout.on('resize', resize);
-    runtime.wechat.onNotice = text => append({ kind: 'notice', text });
     const timer = setInterval(() => {
       if (running.current || pending.current.length || props.currentSession() !== session) return;
       try {
@@ -210,8 +210,6 @@ export function App(props: Props) {
       }
     }, 1000);
     return () => {
-      runtime.wechat.onNotice = undefined;
-      runtime.wechat.stop();
       stop(); clearInterval(timer); stdout.off('resize', resize);
     };
   }, []);
@@ -278,7 +276,6 @@ export function App(props: Props) {
           log.delivery(event.report);
           setDelivery(event.report);
           break;
-        case 'desktopProgress': setDesktopStage(event.text); break;
         case 'notice':
           if (!log.notice(event.text) && (verbose || !/^(?:本次已返回用量|项目索引 · |可复用流程 · |可用 \/lessons save |相关经验 · )/.test(event.text)))
             append({ kind: 'notice', text: event.text });
@@ -292,7 +289,7 @@ export function App(props: Props) {
           const tool = tools.get(event.id);
           if (tool && event.success) passedTools++;
           if (tool) log.lines.push([event.success ? '✓' : '×', toolName(tool.name), tool.detail, duration(Date.now() - tool.start)].join(' '));
-          if (tool && (!event.success || verbose)) append({ kind: 'tool', name: toolName(tool.name), detail: tool.detail,
+          if (tool && (verbose || (!event.success && !event.recoverable))) append({ kind: 'tool', name: toolName(tool.name), detail: tool.detail,
             time: duration(Date.now() - tool.start), success: event.success });
           tools.delete(event.id);
           setActive([...tools.values()]);
@@ -320,7 +317,8 @@ export function App(props: Props) {
         setBytes(Buffer.byteLength(JSON.stringify(props.currentSession().messages)));
       }
       const local = requests === 0;
-      append({ kind: local || line.startsWith('/parallel ') ? 'local' : 'answer', text });
+      const output = line === '/help all' ? help + '\n' + shortcuts + '\n\n' + text : text;
+      append({ kind: local || line.startsWith('/parallel ') ? 'local' : 'answer', text: output });
       if (/^\/result (undo|commit)\b/.test(line)) journal.current = undefined;
     } catch (error) {
       log.stopped = abort.signal.aborted ? '中断' : '失败';
@@ -338,9 +336,12 @@ export function App(props: Props) {
       }
       const stats = [
         !r && duration(log.ended - start), calls && '工具成功 ' + passedTools + '/' + calls,
-        usage && usage.toLocaleString() + ' tokens', verbose && cacheInput && '命中 ' + cacheHits + ' · 未命中 ' + (cacheInput - cacheHits),
+        usage && usage.toLocaleString() + ' tokens', cacheInput && '命中 ' + cacheHits + ' · 未命中 ' + (cacheInput - cacheHits),
       ].filter(Boolean).join('  ·  ');
-      if (stats && (requests || r)) append({ kind: 'summary', text: stats });
+      if (stats && (requests || r)) {
+        log.lines.push(stats);
+        if (verbose) append({ kind: 'summary', text: stats });
+      }
       if (editor === regular && props.currentSession() !== session && !line.startsWith('/')) {
         editor.forgetLast(line);
       }
@@ -351,7 +352,6 @@ export function App(props: Props) {
         append({ kind: 'notice', text: '尚未接收的补充要求已放回输入框。' });
       }
       running.current = null;
-      setDesktopStage('');
       setDelivery(undefined);
       setStarted(0);
       setActive([]);
@@ -429,7 +429,6 @@ export function App(props: Props) {
       while (pending.current.length) decide(false);
       setActive([]);
       setDraft('');
-      setDesktopStage('');
       journal.current?.lines.push(pause ? '请求暂停' : '继续任务');
       redraw(n => n + 1);
       return;
@@ -442,10 +441,10 @@ export function App(props: Props) {
       else if (always && (input.toLowerCase() === 'a' || (key.return && approval === 'always'))) {
         try {
           always.save();
-          append({ kind: 'notice', text: '本项目已始终允许 · ' + always.label + '  ·  /permissions reset-desktop 可撤销' });
+          append({ kind: 'notice', text: '本项目已始终允许 · ' + always.label + '  ·  /permissions 管理授权' });
           decide(true);
         } catch (error) {
-          append({ kind: 'error', text: '保存桌面授权失败 · ' + describe(error) });
+          append({ kind: 'error', text: '保存授权失败 · ' + describe(error) });
           decide(false);
         }
       }
@@ -487,7 +486,6 @@ export function App(props: Props) {
           controller.current.interrupt();
           setActive([]);
           setDraft('');
-          setDesktopStage('');
           append({ kind: 'notice', text: '已请求中断当前步骤，正在按新要求调整计划。' });
         }
       }
@@ -563,6 +561,7 @@ export function App(props: Props) {
     started ? '' : searching ? 'Esc 返回' : editor.value ? 'Ctrl+J 换行' : '/ 命令   @ 文件';
   const paused = controller.current.waiting;
   const evidence = delivery && evidenceSummary(delivery);
+  const welcome = !history && !begun && !entries.length && !started && !panel && !current && !showPicker && !suggestion;
   const controls = [steering.current && 'Enter 补充', steering.current && (paused ? 'Ctrl+P 继续' : 'Ctrl+P 暂停'),
     'Esc 停止', showLog ? 'Ctrl+O 收起' : 'Ctrl+O 明细'].filter(Boolean).join(' · ');
   return <>
@@ -580,8 +579,8 @@ export function App(props: Props) {
         <Text color={muted}>↑↓ 选步骤 · Enter 详情 · v 从此回放 · ◆ b 分支 / r 回退文件</Text>
       </>}
     </Box>}
-    {!history && !begun && !entries.length && !started && !panel && !current && !showPicker && !suggestion &&
-      <Welcome cols={cols} rows={rows} model={props.model} path={runtime.root} mode={props.mode()}/>}
+    {welcome && <Welcome cols={cols} rows={rows} model={props.model} path={runtime.root} mode={props.mode()}
+      issue={props.setupIssue} startup={props.startup} canCalculate={props.canCalculate}/>}
     {panel && !started && !current && !showPicker && <Tasks {...props} session={props.currentSession()}
       page={taskPage} size={Math.max(1, rows - 13)}
       allowedTools={privateMode ? !allowedTools || allowedTools.includes('todoWrite') ? privatePanelTools : noTools : allowedTools}/>}
@@ -597,7 +596,7 @@ export function App(props: Props) {
       {evidence && <Text dimColor>{evidence}</Text>}
       {process.env.HARNESS_VERBOSE === '1' && <Text dimColor wrap="truncate">{clean(delivery.plan.join(' → '))}</Text>}
     </Box>}
-    {!!started && !current && <Activity stage={desktopStage || (delivery && phase(delivery))} paused={paused}
+    {!!started && !current && <Activity stage={delivery && phase(delivery)} paused={paused}
       start={started} tools={active} writing={!!draft} round={round} verbose={process.env.HARNESS_VERBOSE === '1'}/>}
     {suggestion && <Box flexDirection="column" borderStyle="round" borderColor={gold} paddingX={1}>
       <Text color={gold}>◆ 保存这条规则？  {clean(suggestion.text)}</Text>
@@ -610,11 +609,11 @@ export function App(props: Props) {
     {!!started && !current && <Text color={muted}> {controls}</Text>}
     {current ? <Approval request={current.request} yes={approval === 'yes'} alwaysSelected={approval === 'always'} offset={offset} size={page}/> :
       <Composer editor={inputEditor} busy={!!started} cols={cols} history={searching}
-        hint={started ? steering.current ? ' 输入补充要求' : undefined : latest?.report ?
+        hint={started ? steering.current ? ' 输入补充要求' : undefined : latest && (latest.report || latest.lines.length) ?
           (latest.saved && !latest.stopped ? ' Ctrl+G 本次结果 ·' : '') + (showLog ? ' Ctrl+O 收起' : ' Ctrl+O 执行明细') : undefined}/>}
     {!current && commandHint && <Text color={gold}>  {hint}</Text>}
-    <Status mode={props.mode()} model={model} tokens={tokens} cache={cache} bytes={bytes} budget={currentBudget} cols={cols}
-      hint={commandHint ? '' : hint}/>
+    {welcome ? <Text color={muted}> / 命令   @ 文件   /help 帮助</Text> : <Status compact={!details && process.env.HARNESS_VERBOSE !== '1'} mode={props.mode()} model={model} tokens={tokens} cache={cache} bytes={bytes} budget={currentBudget} cols={cols}
+      hint={current || commandHint ? '' : hint}/>}
   </>;
 }
 

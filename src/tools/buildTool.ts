@@ -21,7 +21,6 @@ export type ToolContext = {
   boundaryTests?: boolean;
   restoring?: { expected: string; remove: boolean };
   candidate?: boolean;
-  desktopProgress?: (text: string) => void;
   notify?: (text: string) => void;
   spawnMember?: (name: string, task: string) => { name: string };
   resultBytes?: number;
@@ -39,10 +38,16 @@ export type ToolContext = {
   allowedTools?: readonly string[];
 };
 
+export type ToolApproval = (input: unknown) => {
+  reason: string;
+  grant?: (profile: Profile) => true | NonNullable<PermissionRequest['always']>;
+} | undefined;
+
 type Definition<Schema extends z.ZodType, Output> = {
   name: string;
   description: string;
   schema: Schema;
+  approval?: ToolApproval;
   validate?(input: z.output<Schema>): void;
   execute(input: z.output<Schema>, context: ToolContext): Output;
 };
@@ -65,7 +70,7 @@ export function buildTool<Schema extends z.ZodType, Output>(definition: Definiti
     // A command approval belongs to this invocation, even when tools run concurrently.
     if (name === 'executeCommand' || name === 'backgroundRun') context = { ...context };
     const input = structuredClone(raw);
-    if (name === 'desktopControl') Object.freeze(input);
+    if (definition.approval) Object.freeze(input);
     const event = { tool, input, context };
     function finish(output: Awaited<Output>) {
       const pending = runHooks('postToolUse', { ...event, output });
@@ -80,6 +85,6 @@ export function buildTool<Schema extends z.ZodType, Output>(definition: Definiti
     return pending ? pending.then(invoke) : invoke();
   }
 
-  const tool = Object.freeze({ name, description, schema, validate, checkPermission, execute });
+  const tool = Object.freeze({ name, description, schema, validate, checkPermission, approval: definition.approval, execute });
   return tool;
 }

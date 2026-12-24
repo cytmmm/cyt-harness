@@ -36,7 +36,7 @@ export function projectSettings(profile: Profile) {
 export function resetProject(profile: Profile) {
   try { unlinkSync(grantPath(profile)); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  return '已清除本项目的测试授权和增强验证偏好，下次交互启动可重新设置。环境变量设置仍然生效。';
+  return '已清除本项目的测试授权和增强验证偏好，可在系统终端运行 cyt setup 重新设置。环境变量设置仍然生效。';
 }
 
 const manifest = /^(?:package\.json|(?:package-lock|npm-shrinkwrap)\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|tsconfig.*\.json|pyproject\.toml|pytest\.ini|requirements\.txt|setup\.cfg|uv\.lock|poetry\.lock|go\.(?:mod|sum)|Cargo\.(?:toml|lock)|pom\.xml|Makefile)$/;
@@ -157,7 +157,7 @@ export async function configureProject(profile: Profile, permissions: Permission
 
 export function projectStatus(profile: Profile) {
   const selected = projectSettings(profile);
-  if (!selected?.commands.length) return '本项目未保存测试授权。使用 /permissions reset-project 后重新启动引导。';
+  if (!selected?.commands.length) return '本项目未保存测试授权。可在系统终端运行 cyt setup 设置。';
   return ['本项目保存的测试授权（仅普通交互任务）', ...selected.commands.map(argv => label(argv.join(' '))),
     '增强验证偏好 ' + (selected.boundaryTests ? '开启' : '关闭'),
     '环境变量和当前权限优先。使用 /permissions reset-project 撤销。'].join('\n');
@@ -179,7 +179,7 @@ export async function projectOptions(profile: Profile, permissions: Permissions,
   const info = await inspectProject(profile, ctx);
   const matching = info && info.key === selected.fingerprint && selected.commands.every(argv =>
     info.scripts.some(script => JSON.stringify(script) === JSON.stringify(argv)));
-  if (!matching) return { boundaryTests, notice: '项目清单或测试列表已变化，已停用项目授权。用 /permissions reset-project 重设。' };
+  if (!matching) return { boundaryTests, notice: '项目清单或测试列表已变化，已停用项目授权。在系统终端运行 cyt setup 重设。' };
   return {
     boundaryTests: env.HARNESS_BOUNDARY_TESTS === undefined
       ? selected.boundaryTests && permits(ctx, 'boundaryTests', {}) : boundaryTests,
