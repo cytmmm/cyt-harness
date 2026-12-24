@@ -96,18 +96,14 @@ func snapshot(_ app: NSRunningApplication, input: [String: String]) -> Never {
         }
     }
     guard action == "inspect" else { fail("目标已变化或不存在，请重新 inspect 并确认控件") }
-    var result: Object = ["app": describe(app), "window": title, "controls": controls]
-    if app.bundleIdentifier == "com.tencent.xinWeChat" {
-        result["draftHint"] = "当前会话可用 draft 配合 recipient 和 text 核对标题后填入草稿。"
-    }
-    finish(result)
+    finish(["app": describe(app), "window": title, "controls": controls])
 }
 
 let data = FileHandle.standardInput.readDataToEndOfFile()
 guard let input = try? JSONDecoder().decode([String: String].self, from: data),
       let action = input["action"] else { fail("桌面操作参数无效") }
 if action == "status" {
-    finish(["platform": "macOS", "accessibility": AXIsProcessTrusted(), "screenCapture": CGPreflightScreenCaptureAccess()])
+    finish(["platform": "macOS", "accessibility": AXIsProcessTrusted()])
 }
 let running = workspace.runningApplications.filter { $0.activationPolicy == .regular }
 if action == "list" { finish(["apps": running.map(describe)]) }

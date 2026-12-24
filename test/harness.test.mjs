@@ -88,13 +88,13 @@ test('新会话可见索引，非相关正文按编号读取，权限 Hook 可�
   const workspace = temporaryWorkspace(t);
   const data = { title: '上线约定', content: 'exact-marker  42\n保留末尾换行\n' };
   const writer = await fixture(t, [toolRequest('memoryWrite', data), { content: '已保存' }]);
-  await ask('请记住约定', { model: writer.model, workspace, session: createSession() });
+  await ask('请记住约定', { model: writer.model, workspace, session: createSession(), allowedTools: ['memoryWrite'] });
   const [entry] = dispatchTool('memorySearch', { query: '约定' }, { workspace });
   const { model, requests } = await fixture(t, [
     toolRequest('memorySearch', { query: '约定' }),
     toolRequest('memoryRead', { id: entry.id }), { content: '已查到' },
   ]);
-  await ask('查找以前的记录', { model, workspace, session: createSession() });
+  await ask('查找以前的记录', { model, workspace, session: createSession(), allowedTools: ['memoryRead','memorySearch'] });
   assert.match(JSON.stringify(requests[0]), /上线约定/);
   assert.doesNotMatch(JSON.stringify(requests[0]), /exact-marker/);
   assert.match(JSON.stringify(requests[1]), /上线约定/);
@@ -146,7 +146,7 @@ test('子 Agent 只接收委派任务，待办和工具往返不进入父上下�
   ]);
   const calls = [];
   const answer = await ask('parent-prompt', {
-    model, session, onTool: (...args) => calls.push(args),
+    model, session, toolDiscovery: false, onTool: (...args) => calls.push(args),
   });
   assert.equal(answer, '主任务完成');
   assert.equal(requests.length, 4);
@@ -199,7 +199,7 @@ test('旧文件输出本地缩短后达标，保留调用配对且不请求摘�
   const { model, requests } = await fixture(t, [
     toolRequest('readFile', { path: 'long.txt' }), calculation(4), { content: '完成' },
   ]);
-  await ask('处理长文本', { model, workspace, contextBytes: 4000 });
+  await ask('处理长文本', { model, workspace, allowedTools: ['readFile','calculate','memoryWrite'], contextBytes: 4000 });
   assert.equal(requests.length, 3);
   assert.equal(requests[1].messages.at(-1).content, text);
   const old = requests[2].messages.find(m => m.tool_call_id === 'readFile-id');
@@ -220,7 +220,7 @@ test('本地压缩仍超限才请求一次独立摘要，摘要不含用户问�
   ]);
   const summary = await fixture(t, [{ content: '提取的事实' }]);
   await ask('保留原始用户任务', {
-    model, summaryModel: summary.model, workspace, contextBytes: 1900,
+    model, summaryModel: summary.model, workspace, toolDiscovery: false, contextBytes: 1900,
   });
   assert.equal(summary.requests.length, 1);
   assert.doesNotMatch(summary.requests[0].messages[0].content, /subAgent|todoWrite|memoryRead/);
@@ -375,7 +375,7 @@ test('本地待办切换状态，权限拒绝和非法写入保留原清单', ()
 
 test('普通提问直接返回文本', async t => {
   const { model, requests } = await fixture(t, [{ content: '你好' }]);
-  assert.equal(await ask('你好', { model }), '你好');
+  assert.equal(await ask('你好', { model, workspace: temporaryWorkspace(t) }), '你好');
   assert.equal(requests.length, 1);
   assert.equal(requests[0].messages.at(-1).content, '你好');
 });
@@ -383,7 +383,7 @@ test('普通提问直接返回文本', async t => {
 test('工具调用后带原调用 ID 和运算结果再次请求模型', async t => {
   const { model, requests } = await fixture(t, [calculation(4), { content: '商是 21' }]);
   const calls = [];
-  const answer = await ask('84 除以 4', { model, workspace: temporaryWorkspace(t), onTool: (...args) => calls.push(args) });
+  const answer = await ask('84 除以 4', { model, toolDiscovery: false, workspace: temporaryWorkspace(t), onTool: (...args) => calls.push(args) });
   assert.equal(requests[0].url, '/v1/chat/completions');
   const names = requests[0].tools.map(x => x.function.name);
   assert.ok(names.includes('calculate') && names.includes('subAgent'));
@@ -448,13 +448,13 @@ test('模型调用同样经过注册表，默认权限 Hook 不能被同名注�
     name: 'rejectModelCalculation', toolName: 'calculate', run: () => false,
   }));
   const { model, requests } = await fixture(t, [calculation(4)]);
-  await assert.rejects(ask('算一下', { model }), /rejectModelCalculation/);
+  await assert.rejects(ask('算一下', { model, allowedTools: ['calculate'] }), /rejectModelCalculation/);
   assert.equal(requests.length, 1);
 });
 
 test('除零时中止并报告工具错误', async t => {
   const { model, requests } = await fixture(t, [calculation(0)]);
-  await assert.rejects(ask('84 除以 0', { model }), /除数不能为 0/);
+  await assert.rejects(ask('84 除以 0', { model, allowedTools: ['calculate'] }), /除数不能为 0/);
   assert.equal(requests.length, 1);
 });
 
@@ -488,22 +488,25 @@ test('DeepSeek 默认模型按官方格式鉴权，工具调用后带回思考�
     assert.equal(request.url, 'https://api.deepseek.com/chat/completions');
     assert.equal(request.headers.get('authorization'), 'Bearer ' + key);
     requests.push(await request.json());
-    const first = requests.length === 1;
-    const message = first
-      ? { ...calculation(4), reasoning_content: 'protocol-marker' }
+    const message = requests.length === 1
+      ? { ...toolRequest('loadTools', { names: ['calculate'] }), reasoning_content: 'load-marker' }
+      : requests.length === 2 ? { ...calculation(4), reasoning_content: 'protocol-marker' }
       : { content: '结果为 21' };
     return Response.json({
       choices: [{
         index: 0, message: { role: 'assistant', ...message },
-        finish_reason: first ? 'tool_calls' : 'stop',
+        finish_reason: message.tool_calls ? 'tool_calls' : 'stop',
       }],
       usage: { prompt_tokens: 32, completion_tokens: 12, total_tokens: 44 },
     });
   });
   assert.equal(await ask('84 除以 4', { model }), '结果为 21');
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 3);
   assert.equal(requests[0].model, 'deepseek-flash');
-  const { messages } = requests[1];
+  assert.ok(!requests[0].tools.some(item => item.function.name === 'calculate'));
+  assert.ok(requests[1].tools.some(item => item.function.name === 'calculate'));
+  assert.equal(requests[1].messages.at(-2).reasoning_content, 'load-marker');
+  const { messages } = requests[2];
   assert.equal(messages.at(-2).reasoning_content, 'protocol-marker');
   assert.equal(messages.at(-1).tool_call_id, 'calc-1');
   assert.equal(messages.at(-1).content, '21');

@@ -1,5 +1,4 @@
 import { realpathSync } from 'node:fs';
-import { WeChatWatch } from './desktop/watch.js';
 import { Jobs } from './jobs.js';
 import { State } from './state.js';
 import { Team } from './team.js';
@@ -8,7 +7,6 @@ import { Mcp, serverConfig } from './mcp.js';
 export class Runtime {
   readonly state: State;
   readonly team: Team;
-  readonly wechat = new WeChatWatch();
   readonly jobs: Jobs;
   readonly mcp: Mcp;
   readonly root: string;
@@ -33,7 +31,6 @@ export class Runtime {
   }
 
   async close() {
-    this.wechat.stop();
     await this.team.close();
     this.jobs.close();
     await this.mcp.close();

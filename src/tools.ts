@@ -1,4 +1,4 @@
-import { desktopControl, parseDesktopCommand } from './tools/desktop.js';
+import { enabledPlugins, pluginFor } from './plugins/registry.js';
 import { parseCommandLine } from './tools/commandLine.js';
 import { runtimeTools } from './tools/runtime.js';
 import { compactTool, resultRead, storeLargeResult } from './tools/results.js';
@@ -19,18 +19,20 @@ import { describeCommands } from './tools/commandPolicy.js';
 import { executeCommand } from './tools/executeCommand.js';
 import { createSession, editTodos, formatTodos, todoWrite } from './tools/todoWrite.js';
 
+import type { ToolDiscovery } from './tools/discovery.js';
 import { scheduleTools } from './agent/schedule.js';
 import { projectInfo } from './agent/project.js';
 
 const baseTools = Object.freeze([
   projectInfo,
-  desktopControl, webSearch, webFetch, httpRequest, searchFiles,
+  webSearch, webFetch, httpRequest, searchFiles,
   editFile, glob, calculate, currentTime, todoWrite, listDirectory, readFile, writeFile, executeCommand, subAgent, loadSkill,
   memoryWrite, memorySearch, memoryRead, resultRead, compactTool, ...runtimeTools,
 ]);
 
 export function getAllBaseTools() {
-  return baseTools;
+  const plugins = enabledPlugins();
+  return plugins.length ? Object.freeze([...baseTools, ...plugins.map(p => p.tool)]) : baseTools;
 }
 
 export function dispatchTool(name: string, input: unknown, context: ToolContext = {}) {
@@ -51,12 +53,12 @@ function compareNames(a: { name: string }, b: { name: string }) {
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 }
 
-export function createTools(context: ToolContext = {}): ToolSet {
+export function createTools(context: ToolContext = {}, discovery?: ToolDiscovery): ToolSet {
   const skills = !context.allowedTools || context.allowedTools.includes('loadSkill')
     ? skillCatalog(context) : [];
   const servers = Object.keys(context.runtime?.mcp.servers ?? {}).sort();
   const available = [...getAllBaseTools(), ...(context.runtime?.mcp.tools.values() ?? [])].filter(item =>
-    (item !== desktopControl || process.platform === 'darwin') &&
+    (pluginFor(item.name)?.supported ?? true) &&
     (context.runtime || !runtimeTools.some(tool => tool.name === item.name)) &&
     (item.name !== 'memoryWrite' || !context.candidate) &&
     (item.name !== 'teamSpawn' || context.spawnMember) &&
@@ -64,7 +66,9 @@ export function createTools(context: ToolContext = {}): ToolSet {
     (item !== compactTool || context.compact) &&
     (item !== subAgent || context.delegate) && (item !== loadSkill || skills.length));
   const schedule = scheduleTools();
-  const entries = available.sort(compareNames).map(item => {
+  available.sort(compareNames);
+  const selected = discovery ? discovery.select(available, context) : available;
+  const entries = selected.map(item => {
     const { name, description } = item;
     let detail = description;
     if (name === 'executeCommand' || name === 'backgroundRun') {
@@ -76,8 +80,10 @@ export function createTools(context: ToolContext = {}): ToolSet {
       description: detail,
       inputSchema: 'json' in item ? jsonSchema(item.json) : item.schema,
       execute: (input: unknown) => schedule(name, async () => {
-        const output = await dispatchTool(name, input, context);
-        return name === 'resultRead' ? output : storeLargeResult(output, context);
+        const output = name === 'loadTools'
+          ? await item.execute(input, context) : await dispatchTool(name, input, context);
+        return name === 'resultRead' || (name === 'loadTools' && !(output && typeof output === 'object' && 'matches' in output))
+          ? output : storeLargeResult(output, context);
       }),
     })] as const;
   });
@@ -86,7 +92,7 @@ export function createTools(context: ToolContext = {}): ToolSet {
 
 export function runCommand(
   line: string, allowedTools?: readonly string[], session = createSession(),
-  options: Pick<ToolContext, 'runtime' | 'workspace' | 'commands' | 'commandMode' | 'commandTimeoutMs' | 'buildImage' | 'signal' | 'desktopProgress' | 'permission' | 'approve' | 'profile' | 'notify' | 'checkpoints'> = {},
+  options: Pick<ToolContext, 'runtime' | 'workspace' | 'commands' | 'commandMode' | 'commandTimeoutMs' | 'buildImage' | 'signal' | 'permission' | 'approve' | 'profile' | 'notify' | 'checkpoints'> = {},
 ): string | Promise<string> {
   const context = { ...options, allowedTools, session };
   function render(value: unknown, format: (result: unknown) => string = String) {
@@ -147,9 +153,10 @@ export function runCommand(
       method: method?.toUpperCase() ?? 'GET', url, body, contentType: body === undefined ? undefined : 'application/json',
     }, context), json);
   }
-  if (command === '/desktop') {
-    const input = parseDesktopCommand(line.slice(command.length).trim());
-    return render(dispatchTool('desktopControl', input, context), value => JSON.stringify(value, null, 2));
+  const plugin = enabledPlugins().find(p => '/' + p.command[0] === command);
+  if (plugin) {
+    const input = plugin.parse(line.slice(command!.length).trim());
+    return render(dispatchTool(plugin.tool.name, input, context), value => JSON.stringify(value, null, 2));
   }
   if (command === '/exec') {
     const input = parseCommandLine(line.slice(command.length));
@@ -172,5 +179,5 @@ export function runCommand(
     const input = { left: Number(match[1]), operator: match[2], right: Number(match[3]) };
     return render(dispatchTool('calculate', input, context));
   }
-  throw new Error('未知命令，可用 /desktop、/search、/fetch、/http、/grep、/memory、/skills、/skill、/calc、/time、/todo、/ls、/read、/write、/append、/overwrite 或 /exec');
+  throw new Error('未知命令，可用 /search、/fetch、/http、/grep、/memory、/skills、/skill、/calc、/time、/todo、/ls、/read、/write、/append、/overwrite 或 /exec');
 }

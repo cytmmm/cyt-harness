@@ -1,10 +1,11 @@
 import { isUtf8 } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { matchesGlob, posix } from 'node:path';
 import { z } from 'zod';
 import { buildTool } from './buildTool.js';
-import { workspacePath } from './workspace.js';
+import { directoryEntries } from './listDirectory.js';
+import { readablePath, WorkspaceError, workspacePath } from './workspace.js';
 
 export const editFile = buildTool({
   name: 'editFile',
@@ -33,21 +34,36 @@ export const glob = buildTool({
 });
 
 function matchingFiles(pattern: string, workspace?: string, skipDependencies = false) {
-  if (/^\/|[:\\\0]|(^|\/)\.\.?(\/|$)/.test(pattern)) throw new Error('请使用相对 glob 模式');
+  if (/^\/|[:\\\0]|(^|\/)\.\.?(\/|$)/.test(pattern)) throw new WorkspaceError('BAD_PATTERN', '请使用相对 glob 模式');
   const found: string[] = [];
+  // Native glob matching excludes leading dots. Only visit configuration entries approved by directoryEntries.
+  const configPattern = pattern.startsWith('**/') ? pattern.slice(3) : undefined;
   function visit(dir: string) {
-    for (const entry of readdirSync(workspacePath(dir, workspace), { withFileTypes: true })) {
-      if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
+    for (const entry of directoryEntries(dir, workspace)) {
       const path = posix.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (!skipDependencies || entry.name !== 'node_modules') visit(path);
-      } else if (entry.isFile() && matchesGlob(path, pattern)) {
-        workspacePath(path, workspace);
+      } else if (entry.isFile() && (matchesGlob(path, pattern) ||
+          (path.startsWith('.') && configPattern !== undefined &&
+            (matchesGlob(path.slice(1), pattern) || matchesGlob(path, configPattern))))) {
         found.push(path);
       }
     }
   }
-  visit('.');
+  // A literal directory prefix lets scoped searches skip unrelated dependency trees.
+  const parts = pattern.split('/');
+  const prefix: string[] = [];
+  for (const part of parts.slice(0, -1)) {
+    if (!/^[\w.-]+$/.test(part)) break;
+    prefix.push(part);
+  }
+  const start = prefix.join('/') || '.';
+  try {
+    visit(start);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (start === '.' || !['ENOENT','ENOTDIR'].includes(code ?? '') || (error as NodeJS.ErrnoException).path !== readablePath(start, workspace)) throw error;
+  }
   return found.sort();
 }
 
@@ -64,7 +80,7 @@ export const searchFiles = buildTool({
     const needle = normalize(query);
     for (const path of matchingFiles(pattern ?? '**/*', workspace, !pattern)) {
       signal?.throwIfAborted();
-      const data = await readFile(workspacePath(path, workspace), { signal });
+      const data = await readFile(readablePath(path, workspace), { signal });
       if (data.includes(0) || !isUtf8(data)) continue;
       const lines = data.toString('utf8').split(/\r\n?|\n/);
       lines.forEach((text, i) => {

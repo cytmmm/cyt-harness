@@ -1,3 +1,4 @@
+import { intentSchema, intentPrompt, IntentFormatError } from './semanticIntent.js';
 import { examples } from './boundaries.js';
 import { generateText } from 'ai';
 import { z } from 'zod';
@@ -39,7 +40,7 @@ type Options = Pick<RecoveryOptions, 'model' | 'fallbackModel' | 'limits' | 'con
 };
 
 export function supervision(options: Options) {
-  async function request<T>(source: 'plan' | 'review' | 'boundary' | 'diagnosis', system: string, data: unknown, schema: z.ZodType<T>) {
+  async function request<T>(source: 'intent' | 'plan' | 'review' | 'boundary' | 'diagnosis', system: string, data: unknown, schema: z.ZodType<T>) {
     const meter = options.meter?.(source);
     const recover = createRecovery({
       ...options, continuation: () => '仅续写尚未完成的 JSON。',
@@ -52,15 +53,18 @@ export function supervision(options: Options) {
       params => generateText({ ...params, system, maxRetries: 0, abortSignal: options.signal }));
     options.signal?.throwIfAborted();
     options.onUsage?.(result.response.modelId, result.usage.inputTokens, result.usage.outputTokens);
-    const name = {plan:'任务计划',review:'独立审查',boundary:'边界用例',diagnosis:'独立纠错'}[source];
+    const name = {intent:'意图判断',plan:'任务计划',review:'独立审查',boundary:'边界用例',diagnosis:'独立纠错'}[source];
+    if (source === 'intent' && result.finishReason !== 'stop') throw new IntentFormatError('意图判断未完整返回');
     if (result.finishReason !== 'stop') throw new Error(name + '未完整返回 · ' + result.finishReason);
     try {
       return schema.parse(JSON.parse((prefix + result.text).trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,'')));
     } catch (error) {
+      if (source === 'intent') throw new IntentFormatError('意图判断格式无效', { cause: error });
       throw new Error(name + '格式无效，未通过验收', { cause: error });
     }
   }
   return {
+    intent: (text: string) => request('intent', intentPrompt, { text }, intentSchema),
     boundaries: (data: unknown) => request('boundary',boundaryPrompt,data,examples),
     diagnose: (data: unknown) => request('diagnosis',diagnosisPrompt,data,z.strictObject({
       cause:z.string().trim().min(1), strategy:z.string().trim().min(1), verify:z.string().trim().min(1),

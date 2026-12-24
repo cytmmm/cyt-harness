@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { Profile, dispatchTool, getAllBaseTools, runCommand } from '../dist/index.js';
 import { runHooks } from '../dist/hooks/registry.js';
 
+process.env.HARNESS_PLUGINS = 'desktop';
 const desktop = getAllBaseTools().find(tool => tool.name === 'desktopControl');
 const app = 'com.apple.TextEdit';
 const target = '0123456789abcdefabcd';
@@ -78,63 +79,8 @@ test('取消时不启动原生桌面操作', { skip: process.platform !== 'darwi
   }), { name: 'AbortError' });
 });
 
-test('微信草稿需要单行文字和明确会话，原有应用授权不涵盖窗口截图', () => {
-  const wechat = 'com.tencent.xinWeChat';
-  const input = { action: 'draft', app: wechat, recipient: '文件传输助手', text: '早上好' };
-  assert.deepEqual(desktop.validate(input), input);
-  for (const changes of [{ app }, { recipient: '' }, { target }, { text: '早上好\n' }, { text: '  ' }]) {
-    assert.throws(() => desktop.validate({ ...input, ...changes }));
-  }
-  assert.throws(() => runCommand('/desktop draft "文件传输助手" "早上好"', undefined, undefined, {
-    profile: { desktopGrants: () => [wechat] },
-    approve(request) {
-      assert.deepEqual(request.input, input);
-      assert.equal(request.always, undefined);
-      assert.match(request.reason, /截取微信窗口/);
-      return false;
-    },
-  }), /拒绝执行/);
-});
-
-test('本地 Vision 核验中文聊天标题、侧栏误匹配和 Retina 草稿区域', { skip: process.platform !== 'darwin' }, async () => {
-  const { readFileSync } = await import('node:fs');
-  const { execFileSync } = await import('node:child_process');
-  const source = readFileSync('src/desktop/wechat.swift', 'utf8').split('// Desktop entry point')[0];
-  const check = readFileSync('test-support/wechat-layout.swift', 'utf8');
-  const result = execFileSync('/usr/bin/swift', ['-module-cache-path', join(tmpdir(), 'cyt-swift-modules'), '-'], {
-    input: source + check, encoding: 'utf8', timeout: 60000, maxBuffer: 1024 * 1024,
-  });
-  assert.equal(result.trim(), 'verified');
-});
-
-test('微信监听独立确认，应用授权不允许自动启动，停止时不要求重新授权', async () => {
-  const app = 'com.tencent.xinWeChat';
-  const input = { action: 'watch', app, recipient: '团队 群' };
-  assert.deepEqual(desktop.validate(input), input);
-  assert.throws(() => desktop.validate({ ...input, text: '不应发送' }));
-  assert.throws(() => desktop.validate({ action: 'watch', app }));
-  assert.throws(() => runCommand('/desktop watch "团队 群"', undefined, undefined, {
-    profile: { desktopGrants: () => [app] },
-    approve(request) {
-      assert.deepEqual(request.input, input);
-      assert.equal(request.always, undefined);
-      return false;
-    },
-  }), /拒绝执行/);
-  await runHooks('beforeToolUse', { tool: desktop, input: { action: 'unwatch' }, context: {} });
-});
-
-test('草稿助手卡住时终止进程并报告最后阶段，正常退出则清除进度', { skip: process.platform !== 'darwin' }, async () => {
-  const { runDraft } = await import('../dist/desktop/draft.js');
-  const args = ['-module-cache-path', join(tmpdir(), 'cyt-swift-modules'), '-e'];
-  const progress = [];
-  const script = 'import Foundation\nlet data = FileHandle.standardInput.readDataToEndOfFile()\n' +
-    'FileHandle.standardError.write(Data("CYT_STAGE 本地测试\\n".utf8))\n';
-  const run = (code, timeout) => runDraft([...args, script + code], process.env, {}, undefined, stage => progress.push(stage), timeout);
-  assert.deepEqual(await run('print("{}")', 45000), {});
-  assert.equal(progress.at(-1), '');
-  await assert.rejects(run('Thread.sleep(forTimeInterval: 15)', 2500), /微信草稿超时 · 本地测试.*未进入填写阶段/);
-  const writing = 'FileHandle.standardError.write(Data("CYT_STAGE 填写草稿\\nCYT_STAGE 识别顶部会话标题\\n".utf8))\n';
-  await assert.rejects(run(writing + 'Thread.sleep(forTimeInterval: 15)', 2500), /识别顶部会话标题.*避免重复填写/);
-  assert.equal(progress.at(-1), '');
+test('不支持的桌面命令在申请授权前返回可用操作', () => {
+  assert.throws(() => runCommand('/desktop unsupported', undefined, undefined, {
+    approve: () => assert.fail('无效操作不应申请授权'),
+  }), /不支持的桌面操作.*inspect.*setText/);
 });

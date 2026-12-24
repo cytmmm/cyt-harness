@@ -1,6 +1,12 @@
 # 首次使用 CYT
 
-在项目根目录运行 `cyt`。首次进入普通交互会话时，CYT 会检查模型、本地项目和测试权限。直接提问、管道、`cyt resume`、私密模式都会跳过引导。
+在项目根目录运行 `cyt`，源码版运行 `npm start`。启动后直接输入任务，按 Enter 发送。没有密钥也可以输入 `/calc 1 + 2`，本地计算会返回 `3`。输入 `/help` 看常用操作，`/help all` 看完整命令和快捷键。
+
+使用默认模型时，在系统环境中设置 `DEEPSEEK_API_KEY`，源码版也可写在本地 `.env`。重新启动后可以问「只读分析这个项目，怎么启动？」。启动时只在本地检查模型配置，未验证网络连接。
+
+## 可选设置
+
+在系统终端运行 `cyt setup`，源码版用 `npm start -- setup`。设置向导只在普通交互终端可用。已有测试授权时，回车保留原选择。
 
 1. **配置模型**。没有现成配置时，可以选 DeepSeek 或兼容接口。模型名称和接口地址保存在 `~/.cyt/model.json`，也可单独运行 `cyt init`。使用环境变量 `DEEPSEEK_API_KEY` 或 `AI_API_KEY` 提供密钥。设置过 `AI_PROVIDER` 或 `AI_BASE_URL` 时优先使用环境配置。
 2. **确认连接**。回车跳过网络检查。选择 `y` 会向当前模型发送一次固定短提示 `Reply with OK.`，可能计费。请求不含项目内容，不调用工具。命令行用 `cyt doctor` 做本地检查，用 `cyt doctor --connect` 验证连通性。交互界面对应 `/doctor` 和 `/doctor --connect`。检查只验证能否收到非空文本，无法证明模型支持工具调用。请求超时、鉴权失败、响应无效都会报错。
@@ -14,7 +20,7 @@
 | --- | --- |
 | 查看当前命令策略 | `/permissions` |
 | 查看本项目保存的测试命令和增强验证偏好 | `/permissions project` |
-| 撤销项目授权，下次启动重新引导 | `/permissions reset-project` |
+| 撤销项目授权，可再次运行 `cyt setup` | `/permissions reset-project` |
 | 在终端直接撤销 | `cyt /permissions reset-project` |
 
 设置保存在 `$CYT_HOME/projects/<工作区真实路径摘要>/verification.json`，默认根目录是 `~/.cyt`。请将配置目录放在工作区外。不同项目独立保存，常见项目清单、锁文件变化或已选命令不再匹配时，CYT 暂停沿用项目授权。撤销会让后续执行重新经过原有权限检查，已经运行的进程不会自动停止。

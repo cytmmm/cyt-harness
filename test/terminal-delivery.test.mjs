@@ -87,6 +87,7 @@ async function terminal(t, respond, columns=80) {
   await setImmediate();
   return {
     context,calls,
+    output: () => clean(output),
     async press(...keys) {
       output='';
       for (const key of keys) {
@@ -102,6 +103,23 @@ async function terminal(t, respond, columns=80) {
     },
   };
 }
+
+test('默认保留工具失败提示，详细用量按需展开且不重复执行', async t => {
+  const ui = await terminal(t, async (_, ctx) => {
+    ctx.onEvent({type:'request',model:'protocol-test',contextBytes:10,prefix:''});
+    ctx.onEvent({type:'usage',tokens:145,input:120,cached:60});
+    ctx.onEvent({type:'toolStart',id:'one',name:'readFile',input:{path:'a.ts'}});
+    ctx.onEvent({type:'toolEnd',id:'one',success:false});
+    return '无法读取 a.ts';
+  });
+  await ui.press('查看文件','\r');
+  await ui.expect(/无法读取 a.ts/);
+  assert.match(ui.output(), /×.*读取/);
+  assert.doesNotMatch(ui.output(), /145 tokens|工具成功 0\/1/);
+  await ui.press('\x0f');
+  await ui.expect(/工具成功 0\/1.*145 tokens/);
+  assert.deepEqual(ui.calls, ['查看文件']);
+});
 
 test('Ink 真实按键暂停、补充、继续和停止，展开日志不会重发任务',async t=>{
   let controls;

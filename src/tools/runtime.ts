@@ -118,8 +118,11 @@ export const runtimeTools = [
       runtime(ctx).team.reply(ctx.actor ?? 'lead', request_id, kind, approved, reason),
   }),
   buildTool({
-    name: 'mcpConnect', description: '连接指定已配置的 MCP 服务，下一轮可使用发现的工具。',
+    name: 'mcpConnect', description: '连接指定已配置的 MCP 服务，返回工具名称。使用前按当前目录加载。',
     schema: z.strictObject({ server: name }),
-    execute: ({ server }, ctx) => runtime(ctx).mcp.connect(server),
+    async execute({ server }, ctx) {
+      const tools = await runtime(ctx).mcp.connect(server);
+      return tools.filter(name => !ctx.allowedTools || ctx.allowedTools.includes(name));
+    },
   }),
 ];

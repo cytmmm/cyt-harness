@@ -46,6 +46,7 @@ test('子任务的用量进入主任务，配置缺失时明确标出未计价',
   const { baseURL } = await fixture(t, [{ ...toolRequest('subAgent', { task: '求值' }), usage },
     { content: '完成', usage }, { content: '收到', usage }]);
   Object.assign(env, { AI_BASE_URL: baseURL, AI_MODEL: 'test' });
+  env.HARNESS_ALLOWED_TOOLS = 'subAgent';
   await cli('委派');
   const [row] = new Router(new Profile(workspace, home), env).rows();
   assert.equal(row.tokens, 36);

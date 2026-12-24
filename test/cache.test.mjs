@@ -39,7 +39,7 @@ test('缓存折扣影响实际预算，零命中与未报告分开，截断仍�
     { content: '3', usage: { prompt_tokens: 100, completion_tokens: 5 } },
   ]);
   const events = [];
-  const answer = await ask('计算', { model, workspace: temporaryWorkspace(t), maxCostCny: 0.00015,
+  const answer = await ask('计算', { model, allowedTools: ['calculate'], workspace: temporaryWorkspace(t), maxCostCny: 0.00015,
     pricePerMillion: () => ({ input: 1, cachedInput: 0.1, output: 2 }),
     onEvent: event => events.push(event) });
   assert.equal(answer, '3');
@@ -59,7 +59,7 @@ test('命令行统计按输入加权，兼容旧统计，日志只存用量和�
   router.record({ name: 'default', category: 'default', ok: true, ms: 1, cost: 0, tokens: 10 });
   const config = { model: 'cli-test', baseURL, input: 1, cachedInput: 0.1, output: 2 };
   const env = { ...process.env, HARNESS_WORKSPACE: workspace, CYT_HOME: home, CYT_MODE: 'auto',
-    CYT_MODELS: JSON.stringify({ default: config }) };
+    HARNESS_ALLOWED_TOOLS: 'calculate', CYT_MODELS: JSON.stringify({ default: config }) };
   const cli = input => promisify(execFile)(process.execPath, ['dist/cli.js', input], { env, timeout: 60000 });
   assert.equal((await cli('计算 2+1 test-private-marker')).stdout.trim(), '3');
   assert.equal(requests.length, 2);

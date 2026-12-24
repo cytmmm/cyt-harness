@@ -1,4 +1,5 @@
-import { report, type Report } from '../agent/acceptance.js';
+import { report, type Report } from '../agent/deliveryReport.js';
+import { mayHaveSideEffects } from '../agent/operations.js';
 import { applyChanges, patch, revision, type Revision } from './changes.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, lstatSync } from 'node:fs';
@@ -141,11 +142,8 @@ export class Checkpoints {
   ended(id: string, tool: string, ok: boolean, output?: unknown) {
     const operation = this.pending.get(id) ?? tool;
     this.note(ok ? '返回' : '工具失败', operation, undefined, JSON.stringify(output, (_, v) => v instanceof Error ? v.message : v));
-    if (ok) {
-      if (/^(?:writeFile|editFile|executeCommand|backgroundRun|desktopControl|httpRequest|subAgent|teamSend|taskWorktree|cronCreate)$/.test(tool) ||
-          tool.startsWith('mcp__')) this.unsealed.add(operation);
-      this.pending.delete(id);
-    }
+    if (ok && mayHaveSideEffects(tool)) this.unsealed.add(operation);
+    if (ok || !mayHaveSideEffects(tool)) this.pending.delete(id);
   }
 
   interrupted() {

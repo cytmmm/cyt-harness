@@ -23,11 +23,12 @@ try {
   assert.equal(packed.filename, pkg.name + '-' + pkg.version + '.tgz');
   const files = new Set(packed.files.map(file => file.path));
   const assets = ['package.json', 'README.md', 'CHANGELOG.md', '.harness/prompts.yaml',
-    'src/desktop/macos.swift', 'src/desktop/wechat.swift'];
+    'dist/plugins/registry.js', 'dist/plugins/desktop.js', 'src/desktop/macos.swift'];
   for (const path of [...assets, 'dist/index.js', 'dist/index.d.ts', 'dist/cli.js']) {
     assert(files.has(path), '缺少文件 · ' + path);
   }
   for (const path of files) {
+    if (path.startsWith('dist/desktop/') || path.startsWith('dist/tools/desktop.')) throw new Error('意外打包的桌面助手 · ' + path);
     assert(assets.includes(path) || /^dist\/(?:[\w-]+\/)*[\w-]+\.(?:js|d\.ts)$/.test(path),
       '意外打包的文件 · ' + path);
   }

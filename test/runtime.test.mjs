@@ -161,7 +161,7 @@ test('任务工作树只影响绑定目录，保留与移除有事件记录', as
   const state = ctx.runtime.state;
   const { id } = state.create('文件隔离');
   state.update(id, 'lead', 'bind');
-  const { model } = await fixture(t, [toolRequest('taskClaim', { id }),
+  const { model } = await fixture(t, [toolRequest('loadTools', {names:['taskClaim','taskComplete']}), toolRequest('taskClaim', { id }),
     toolRequest('writeFile', { path: 'only.txt', content: 'isolated' }),
     toolRequest('taskComplete', { id }), { content: '完成' }]);
   await ask('操作任务', { ...ctx, model });
@@ -179,12 +179,15 @@ test('任务工作树只影响绑定目录，保留与移除有事件记录', as
 test('MCP stdio 连接后下一轮发现并真实调用工具，拒绝未授权和非法参数', async t => {
   const ctx = setup(t, { servers: { math: { command: process.execPath, args: [resolve('test-support/mcp-server.mjs')] } } });
   const name = 'mcp__math__square';
-  const { model, requests } = await fixture(t, [toolRequest('mcpConnect', { server: 'math' }),
+  const { model, requests } = await fixture(t, [toolRequest('loadTools', {names:['mcpConnect']}), toolRequest('mcpConnect', { server: 'math' }),
+    toolRequest('loadTools', {query:'math'}), toolRequest('loadTools', {names:[name]}),
     toolRequest(name, { n: 9 }), { content: '81' }]);
   await ask('计算平方', { ...ctx, model });
   assert.ok(!requests[0].tools.some(tool => tool.function.name === name));
-  assert.ok(requests[1].tools.some(tool => tool.function.name === name));
-  assert.match(requests[2].messages.at(-1).content, /81/);
+  assert.ok(!requests[2].tools.some(tool => tool.function.name === name));
+  assert.match(requests[3].messages.at(-1).content, /mcp__math__square/);
+  assert.ok(requests[4].tools.some(tool => tool.function.name === name));
+  assert.match(requests[5].messages.at(-1).content, /81/);
   assert.throws(() => dispatchTool(name, { n: 9 }, { ...ctx, allowedTools: [] }), /权限/);
   assert.throws(() => dispatchTool(name, { n: 'nine' }, ctx), /MCP 参数错误/);
 });
@@ -213,7 +216,7 @@ test('主循环启动队友，先完成 A 再自动认领 B，主会话只收最
     return Response.json({ choices: [{ index: 0, message: { role: 'assistant', ...message },
       finish_reason: message.tool_calls ? 'tool_calls' : 'stop' }] });
   });
-  assert.equal(await ask('启动队友', { ...ctx, model }), '已启动');
+  assert.equal(await ask('启动队友', { ...ctx, model, allowedTools:['teamSpawn','taskClaim','taskComplete'] }), '已启动');
   await until(() => ctx.runtime.team.list()[0]?.status === 'idle');
   assert.deepEqual(seen, [a.id, b.id]);
   assert.ok(ctx.runtime.state.tasks().every(task => task.owner === 'dev' && task.status === 'completed'));
@@ -226,7 +229,7 @@ test('旧聊天按整轮裁剪，手动压缩保留最新请求', async t => {
   const ctx = setup(t);
   const { model, requests } = await fixture(t, [
     { content: '首答' }, { content: 'x'.repeat(3000) }, { content: '最近答复' },
-    toolRequest('compact', {}), { content: '最新答复' },
+    toolRequest('loadTools', {names:['compact']}), toolRequest('compact', {}), { content: '最新答复' },
   ]);
   for (const input of ['初始需求', '旧聊天', '最近请求', '压缩历史']) await ask(input, { ...ctx, model });
   const history = JSON.stringify(requests.at(-1).messages);

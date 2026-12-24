@@ -1,9 +1,9 @@
 import { verifyChanges } from '../personal/rules.js';
-import type { ToolContext } from '../tools/buildTool.js';
+import type { ToolContext, ToolApproval } from '../tools/buildTool.js';
 import { permissionHook } from './permission.js';
 
 type ToolEvent = {
-  tool: { name: string; checkPermission(context: ToolContext): boolean };
+  tool: { name: string; approval?: ToolApproval; checkPermission(context: ToolContext): boolean };
   input: unknown;
   context: ToolContext;
 };

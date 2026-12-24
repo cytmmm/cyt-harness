@@ -1,6 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { posix } from 'node:path';
-import { workspacePath } from '../tools/workspace.js';
+import { credentialName, workspacePath } from '../tools/workspace.js';
 import type { ToolContext } from '../tools/buildTool.js';
 
 const ignored = new Set(['node_modules','dist','build','coverage','target','vendor','__pycache__']);
@@ -8,8 +8,7 @@ export const source = /\.[cm]?[jt]sx?$/;
 
 // Automatic inspection must not walk credential stores or hidden paths.
 export function sensitivePath(path: string) {
-  return path.split(/[\\/]/).some(name => name.startsWith('.') ||
-    /(?:^|[-_.])(?:env|secrets?|credentials?|passwords?|private[-_]?keys?|api[-_]?keys?|tokens?|id_rsa|id_ed25519)(?:$|[-_.])|\.(?:pem|key|pfx|p12|kdbx)$/i.test(name));
+  return path.split(/[\\/]/).some(name => name.startsWith('.') || credentialName(name));
 }
 
 export function permits(ctx: ToolContext, name: string, input: unknown) {

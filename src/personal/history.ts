@@ -41,6 +41,14 @@ function echo(history: Iterable<Run>, input: string) {
 }
 
 export function brief(history: Iterable<Run>, startup = false) {
+  if (startup) {
+    for (const { progress } of history) {
+      if (progress.pending.length) return '有 ' + progress.pending.length + ' 项中断操作待核对 · /brief 查看';
+      if (!progress.done) return '上次任务未完成 · 输入「继续上次任务」或 /brief 查看';
+      return;
+    }
+    return;
+  }
   const today = new Date();
   const yesterday = new Date(today);
   yesterday.setDate(today.getDate() - 1);
@@ -57,10 +65,10 @@ export function brief(history: Iterable<Run>, startup = false) {
     goals.push(status(run) + ' · ' + run.progress.goal);
     files(run).forEach(path => touched.add(path));
   }
-  if (!latest) return startup ? undefined : empty;
+  if (!latest) return empty;
   return ['开工简报 · ' + today.toLocaleDateString('zh-CN'),
     '昨天完成 ' + done + '/' + goals.length + ' 个请求 · 改动 ' + touched.size + ' 个文件',
-    ...(startup ? [] : [...goals, ...touched]),
+    ...goals, ...touched,
     '最近 · ' + headline(latest), ...remaining(latest),
     ...(latest.progress.pending.length ? ['优先核对中断操作，再继续未完成的待办'] :
       latest.progress.done ? [] : ['建议先接续上次中断的任务']), resume(latest) + '  恢复对话   /timeline  查看历史'].join('\n');

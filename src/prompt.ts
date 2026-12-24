@@ -1,3 +1,4 @@
+import { enabledPlugins } from './plugins/registry.js';
 import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,10 +60,12 @@ export function assemblePrompt(input: PromptInput) {
   if (!sections.length) throw new Error('没有匹配该角色的提示片段 · ' + role);
 
   const ids = sections.map(section => section.id);
-  const key = JSON.stringify([role, ...ids]);
+  const prompts = role === 'parent' || role === 'child' ?
+    enabledPlugins().filter(p => enabled.has(p.tool.name) && p.supported).map(p => p.prompt) : [];
+  const key = JSON.stringify([role, ids, prompts]);
   let system = catalog.systems.get(key);
   if (system === undefined) {
-    system = sections.map(section => section.text).join('\n\n');
+    system = sections.map(section => section.text).concat(prompts).join('\n\n');
     catalog.systems.set(key, system);
   }
 

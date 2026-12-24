@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { Profile, publish } from './personal/profile.js';
 import { Router } from './personal/routing.js';
 import { configureProject, projectSettings, yes, type Questions } from './projectSetup.js';
-import { builtins, common } from './tui/commands.js';
+import { builtins } from './tui/commands.js';
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const settings = z.strictObject({
@@ -27,11 +27,20 @@ const file = join(process.env.CYT_HOME || join(homedir(), '.cyt'), 'model.json')
 export function localHelp(command: string) {
   if (['-v', '--version', '/version'].includes(command)) return version;
   if (['-h', '--help', '/help', '/help all', '--help all'].includes(command)) {
-    return ['CYT Harness ' + version, 'cyt [问题]    cyt init    cyt doctor    cyt resume 继续指令    cyt --version',
-      '运行 cyt 进入交互模式。输入 / 浏览命令，使用 /resume auto 恢复上次进度。',
-      'cyt doctor --connect 发起一次可能计费的模型检查。/permissions project 查看项目测试授权，/permissions reset-project 撤销。',
-      '也可以直接说「继续上次任务」「刚才为什么失败」「刚才改了什么」「撤销刚才的修改」。',
-      '输入 / 后可按用途搜索，/help all 查看全部命令。', ...(command.endsWith(' all') ? builtins : common).map(item => item.value + '  ' + item.label)].join('\n');
+    const quick = [
+      'CYT Harness ' + version,
+      'cyt                   进入项目，直接描述任务',
+      'cyt "这个项目怎么启动？"   单次提问',
+      'cyt /calc 1 + 2       本地试用，无需密钥',
+      'cyt setup             可选设置 · 模型、连接检查与测试授权',
+      'cyt init              配置模型服务',
+      'cyt doctor            检查本地配置',
+      'cyt resume 继续       接续上次任务',
+      '交互时输入 / 搜索命令，/help 查看操作，/help all 查看全部命令。',
+    ];
+    if (command.endsWith(' all')) quick.push('cyt doctor --connect 会发起一次可能计费的检查。',
+      'cyt --version 查看版本', ...builtins.map(item => item.value + '  ' + item.label));
+    return quick.join('\n');
   }
 }
 
@@ -85,13 +94,27 @@ export function loadSettings() {
   if (config.data.baseURL) env.AI_BASE_URL = config.data.baseURL;
 }
 
-export async function doctor(profile: Profile, router: Router, args: string[] = [], signal?: AbortSignal) {
-  if (args.length && (args.length !== 1 || args[0] !== '--connect')) throw new Error('用法 cyt doctor [--connect]');
+function localRoute(router: Router) {
   const route = router.choose('');
   const key = route.config.keyEnv;
   if (route.config.baseURL && key && key !== 'AI_API_KEY' && !process.env[key]) {
     throw new Error('请设置环境变量 ' + key);
   }
+  return route;
+}
+
+export function startupModel(router: Router) {
+  try {
+    return { model: localRoute(router).model.modelId };
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return { model: '模型待配置', issue: error.message };
+  }
+}
+
+export async function doctor(profile: Profile, router: Router, args: string[] = [], signal?: AbortSignal) {
+  if (args.length && (args.length !== 1 || args[0] !== '--connect')) throw new Error('用法 cyt doctor [--connect]');
+  const route = localRoute(router);
   let status = '本地配置检查通过。未发起模型请求。运行 cyt doctor --connect 检查连通性，可能计费。';
   if (args.length) {
     const timeout = AbortSignal.timeout(15_000);
@@ -117,9 +140,11 @@ export async function doctor(profile: Profile, router: Router, args: string[] = 
 }
 
 export async function onboarding(profile: Profile, router: Router, permissions: Parameters<typeof configureProject>[1]) {
-  if (router.mode === 'private' || router.custom === 'private' || projectSettings(profile)) return router;
+  if (router.mode === 'private' || router.custom === 'private') throw new Error('私密模式下不提供项目设置');
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('请在交互终端运行 cyt setup');
+  const saved = projectSettings(profile);
   return terminal(async io => {
-    io.write('欢迎使用 CYT。首次设置可跳过，密钥仅通过环境变量提供。');
+    io.write('CYT 设置 · 回车跳过可选项。密钥请通过环境变量提供。');
     const env = process.env;
     if (!env.AI_PROVIDER && !env.AI_BASE_URL && !env.DEEPSEEK_API_KEY && !env.CYT_MODELS &&
         yes(await io.ask('现在配置模型服务？[y/N] '))) {
@@ -136,7 +161,10 @@ export async function onboarding(profile: Profile, router: Router, permissions: 
       if (!(error instanceof Error) || error.name === 'AbortError') throw error;
       io.write('模型尚未通过检查 · ' + error.message);
     }
+    if (saved?.commands.length && !yes(await io.ask('已保存本项目的测试授权，重新选择并替换？[y/N] '))) {
+      return '保留原有授权。运行 cyt 开始使用。';
+    }
     await configureProject(profile, permissions, io);
-    return router;
+    return '运行 cyt 开始使用。';
   });
 }

@@ -42,8 +42,13 @@ export function insights(history: Iterable<Run>, profile: Profile) {
 
 export function diagnosis(message: string) {
   const reasons: [RegExp, string][] = [
+    [/隐藏项|凭据路径/, '该路径受保护，跳过并使用可见的项目文件'],
+    [/上级目录|相对路径|相对 glob|链接或特殊文件|路径不能以/, '路径不符合工作区规则，使用目录中列出的相对路径'],
+    [/ENOTDIR|请指定文件路径|EISDIR/, '文件和目录类型不匹配，核对后切换读取工具'],
+    [/ERR_ENCODING_INVALID_ENCODED_DATA|not valid for encoding/, '文件不是可读取的 UTF-8 文本'],
     [/ENOENT|不存在/, '文件或程序不存在，核对相对路径和安装位置'],
     [/EEXIST/, '目标已存在，读取现有内容再决定是否修改'],
+    [/本次任务只读，禁止执行/, '只读任务限制了该操作，查询项目请使用文件工具'],
     [/权限|未获授权|未批准|拒绝/, '授权条件未满足，核对工具范围与命令白名单'],
     [/唯一匹配/, '编辑原文缺失或重复，重新读取文件并扩大匹配上下文'],
     [/超时|ETIMEDOUT/, '执行超时，核对进程和外部服务状态'],
