@@ -33,7 +33,12 @@ export async function verifyChanges(context: ToolContext) {
   if (context.delivery?.required.skipTests) return;
   const rule = context.profile?.active().findLast(item => item.kind === 'test');
   if (!rule) return;
-  const [command, ...args] = testCommand(rule, context);
+  const argv = testCommand(rule, context);
+  if (context.delivery && !context.delivery.permitsCommand(argv)) {
+    context.notify?.('本次任务限定了检查命令，已跳过项目默认测试');
+    return;
+  }
+  const [command, ...args] = argv;
   const { executeCommand } = await import('../tools/executeCommand.js');
   // A parallel worker can run the confirmed verification hook without exposing a shell tool to the model.
   const verify = context.allowTestCommand && context.allowedTools

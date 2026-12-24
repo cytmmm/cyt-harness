@@ -7,6 +7,7 @@ import { SkippedTool } from './agent/schedule.js';
 import { experience } from './agent/experience.js';
 import { sensitivePath } from './agent/projectFiles.js';
 import { projectContext } from './agent/project.js';
+import { checkKind } from './agent/checks.js';
 import { complexTask, validateContract } from './agent/contract.js';
 import { supervision } from './agent/supervision.js';
 import { CheckFailure, Delivery, inferCriteria } from './agent/acceptance.js';
@@ -303,11 +304,11 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
         }
         delivery.update('核对任务目标');
         if (delivery.enabled) messages.push(contextMessage('notice', '按用户要求的可观察结果验收。优先检查指定文件。可独立的只读查询同轮并发，写入后再验证。' +
-          (activeTools.includes('executeCommand') && !delivery.required.skipTests ? '修复先复现，再核对同一用例，保留原断言。优先直接修正错误表达式，避免无关分支。相关源码和测试可同轮读取，修改后只复验一次。默认使用标准库的已有语义，不增加需求以外的防御分支。' : '') +
+          (activeTools.includes('executeCommand') && !delivery.required.skipTests ? '修复先复现，再核对同一用例，保留原断言。优先直接修正错误表达式，避免无关分支。相关源码和测试可同轮读取，修改后只复验一次。按需求逐个核对正常、空值和边界输入。优先选语义完整的标准库操作，确认默认值、舍入、顺序和调用方兼容性。不要添加无关逻辑或为覆盖率改变实现。' : '') +
           (activeTools.includes('todoWrite') ? '根据实际进度用 todoWrite 调整计划。' : '') +
           JSON.stringify({ plan: delivery.snapshot().plan, criteria: delivery.required })));
         if ((delivery.enabled || delivery.required.readOnly) && activeTools.includes('executeCommand') && modeOf(context) === 'strict') {
-          messages.push(contextMessage('notice', '仅允许以下完整命令，参数逐项匹配。不得自行拼接参数。查看文件用文件工具。' + JSON.stringify(options.commands ?? [])));
+          messages.push(contextMessage('notice', '仅允许以下完整命令，参数逐项匹配。不得自行拼接参数。查看文件用文件工具。' + JSON.stringify((options.commands ?? []).filter(cmd => delivery.permitsCommand(cmd)))));
         }
         if (delivery.enabled && !activeTools.includes('executeCommand')) {
           messages.push(contextMessage('notice', '当前没有命令执行权限。只做允许的改动，回读后报告「已写入，未运行检查」，系统会列出缺少的证据。'));
@@ -475,8 +476,11 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
         const directoryRead = !!readPath && reason === '请指定文件路径';
         const optionalRead = (delivery.enabled || delivery.required.readOnly) && readPath &&
           (directoryRead || (part.error as NodeJS.ErrnoException)?.code === 'ENOENT' && !goal.includes(readPath));
-        const wrongCommand = part.toolName === 'executeCommand' && reason.startsWith('严格模式下命令或参数未获授权') &&
-          !!options.commands?.length && delivery.enabled;
+        const candidates = options.commands?.filter(cmd => delivery.permitsCommand(cmd) &&
+          !(delivery.required.skipTests && checkKind(cmd) === 'test'));
+        const wrongCommand = part.toolName === 'executeCommand' &&
+          /^(严格模式下命令或参数未获授权|本次任务仅允许用户指定的完整命令)/.test(reason) &&
+          !!candidates?.length && delivery.enabled && !delivery.required.readOnly;
         const fixable = optionalRead || wrongCommand || delivery.enabled && (
           (part.toolName === 'editFile' && reason === '原文必须唯一匹配') ||
           (['editFile','readFile','listDirectory'].includes(part.toolName) && (part.error as NodeJS.ErrnoException)?.code === 'ENOENT') ||
@@ -485,7 +489,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
         const failed = check ? 'executeCommand' : part.toolName;
         delivery.recovery(failed, check ? (part.error as CheckFailure).argv : part.input, reason);
         if (optionalRead) delivery.dismissFailure(part.toolName, part.input);
-        const adjustment = wrongCommand ? '该命令未执行。只能选择已授权的完整命令 ' + JSON.stringify(options.commands) :
+        const adjustment = wrongCommand ? '该命令未执行。只能选择符合本次要求且已授权的完整命令 ' + JSON.stringify(candidates) :
           directoryRead ? 'readFile 只能读取文件。' + (activeTools.includes('listDirectory') ?
             '先用 listDirectory 查看目录。' : '请直接读取任务中指定的文件 ' + delivery.required.targets.join('、')) :
           optionalRead ? '可选文件不存在。不要重复读取，基于已找到的文件继续分析。' : check ? (part.toolName === 'executeCommand' ? '' : '写入已生效，禁止重复追加。') +
@@ -529,7 +533,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       }
       signal?.throwIfAborted();
       delivery.verifyFiles();
-      delivery.prepare(!delivery.required.readOnly && allowed('executeCommand') ? options.commands ?? [] : [], !!options.parallelWorkspace);
+      delivery.prepare(!delivery.required.readOnly && allowed('executeCommand') ? options.commands ?? [] : [], !!options.parallelWorkspace, context);
       if (delivery.enabled && !delivery.required.readOnly && !options.parallelWorkspace && allowed('executeCommand') && (!delivery.required.change || delivery.files.size)) {
         const queue = delivery.pendingCommands(options.commands ?? []);
         const queued = new Set(queue.map(cmd=>JSON.stringify(cmd)));

@@ -3,7 +3,7 @@ import { posix } from 'node:path';
 import { workspacePath } from '../tools/workspace.js';
 import type { ToolContext } from '../tools/buildTool.js';
 import { z } from 'zod';
-import { sameTests, type TestSource } from './testSources.js';
+import { directTestTargets, sameTests, type TestSource } from './testSources.js';
 import { createTwoFilesPatch } from 'diff';
 import { contract, assessment, review, assess, stepLabels, type Contract, type Review, type Assessment } from './contract.js';
 import { criteria, inferCriteria, type Criteria } from './intent.js';
@@ -13,6 +13,7 @@ import { capture, mergeCoverage, type PartialMatch, type Match, type Change } fr
 import { checkDependencies, dependencies } from './boundaryModules.js';
 import { examples, type Examples } from './boundaries.js';
 import { signature } from '../runLimits.js';
+import { limitedChecks, onceRequested, preserveTests, preservationOnly, restrictedCommand, withinScope } from './taskScope.js';
 
 import { nativeCoverage } from './nativeCoverage.js';
 import { checkKind, emptySuite, type Check } from './checks.js';
@@ -98,14 +99,26 @@ export class Delivery {
   private reviewBlocked = false;
   private writes: WriteReceipt[] = [];
   private scripts: z.infer<typeof scriptReceipt>[] = [];
+  private startedChecks = new Set<string>();
   private startedScripts = new Set<string>();
+  private checkAttempted(argv: readonly string[]) {
+    return this.startedChecks.has(JSON.stringify(argv)) ||
+      this.checkHistory.some(c => JSON.stringify(c.argv) === JSON.stringify(argv));
+  }
+  once(argv: readonly string[]) {
+    return onceRequested([this.goal,...this.instructions], argv);
+  }
   beforeCommand(argv:string[]) {
+    if (checkKind(argv) && this.once(argv)) {
+      if (this.checkAttempted(argv)) throw new Error('检查已尝试执行，用户限定一次，已阻止重复调用');
+      this.startedChecks.add(JSON.stringify(argv));
+    }
     const text = [this.goal,...this.instructions].join('\n');
     const command = argv.join(' ');
     if (argv.length!==2 || !/^(node|python3?)$/.test(argv[0]!) || !/\.(?:[cm]?js|py)$/.test(argv[1]!)) return;
     const key = argv[0]+' '+posix.normalize(argv[1]!);
-    if (!/(?:仅|只)?(?:执行|运行|跑)\s*一次|(?:only\s+)?once\b/i.test(text) ||
-        !(text.includes(command) || text.includes(key))) return;
+    if (!this.once(argv) && (!/(?:仅|只)?(?:执行|运行|跑)\s*一次|(?:only\s+)?once\b/i.test(text) ||
+        !(text.includes(command) || text.includes(key)))) return;
     if (this.startedScripts.has(key) || this.scripts.some(s=>s.program+' '+posix.normalize(s.script)===key))
       throw new Error('该脚本已尝试执行，用户限定一次，已阻止重复调用 · '+key);
     this.startedScripts.add(key);
@@ -205,10 +218,21 @@ export class Delivery {
   get behavior() {
     return this.target.behavior || !!this.implementation.length;
   }
-  prepare(commands: readonly (readonly string[])[], external: boolean) {
-    const tests = commands.filter(c => checkKind(c) === 'test');
-    this.automatic = !external && this.behavior && !this.target.skipTests &&
-      (!!selectTest(tests, [...this.files]) || this.implementation.some(path => selectTest(tests, [path])));
+  private related = new Map<string,Set<string>>();
+  prepare(commands: readonly (readonly string[])[], external: boolean, ctx?: ToolContext) {
+    this.automatic = false;
+    this.related.clear();
+    if (external || !this.behavior || this.target.skipTests || this.target.readOnly) return;
+    const tests = commands.filter(c => this.permitsCommand(c) && checkKind(c) === 'test');
+    const targets = new Set(this.uncovered);
+    if (ctx && !this.limitedChecks && tests.length > 1 && targets.size) {
+      for (const command of tests) {
+        const imports = directTestTargets(ctx, command, targets);
+        if (imports.size) this.related.set(JSON.stringify(command),imports);
+      }
+    }
+    this.automatic = this.related.size > 0 || !!selectTest(tests, [...this.files]) ||
+      this.implementation.some(path => selectTest(tests, [path]) !== undefined);
   }
   private get implementation() {
     return [...this.files].filter(path => sourceFile(path) && !testFile(path));
@@ -251,7 +275,13 @@ export class Delivery {
     return [...this.receipts.values()].filter(r=>r.current && !r.passed && this.explicitlyRequested(r.argv));
   }
   get limitedChecks() {
-    return /(?:仅|只)(?:能|准|允许)?\s*(?:执行|运行|跑)|禁止.{0,6}(?:新增|补充|额外)|不(?:要)?(?:增加|补充|新增).{0,6}(?:测试|用例)|only run|run only/i.test([this.goal,...this.instructions].join('\n'));
+    return limitedChecks([this.goal, ...this.instructions].join('\n'));
+  }
+  permitsCommand(argv: readonly string[]) {
+    return withinScope([this.goal, ...this.instructions], argv);
+  }
+  protectsTest(path: string) {
+    return testFile(posix.normalize(path.replaceAll('\\','/'))) && preserveTests([this.goal, ...this.instructions].join('\n'));
   }
   boundarySources(canRead:(path:string)=>boolean, allowed:(path:string)=>boolean):BoundarySources {
     const sources:BoundarySources = new Map();
@@ -310,7 +340,8 @@ export class Delivery {
     if (!this.implementation.length) gaps.push('没有可关联的实现改动');
     for (const path of this.uncovered) {
       const partial = [...this.receipts.values()].filter(r=>r.passed && r.current).flatMap(r=>r.partial).filter(p=>p.path===path);
-      const lines = [...new Set(partial.flatMap(p=>p.points.filter(point=>!point.hit).map(point=>point.line)))];
+      const hits = new Set(partial.flatMap(p=>p.points.filter(point=>point.hit).map(point=>point.offset)));
+      const lines = [...new Set(partial.flatMap(p=>p.points.filter(point=>!hits.has(point.offset)).map(point=>point.line)))];
       gaps.push(path + ' · 缺少测试执行到改动位置的证据' + (lines.length ? ' · 未覆盖分支所在行 ' + lines.join(',') : ''));
     }
     for (const item of this.supplements) if (item.current && item.issue) gaps.push(item.path + ' · ' + item.issue);
@@ -318,7 +349,11 @@ export class Delivery {
   }
   get needsEvidence() { return !!this.gaps.length; }
   pendingSummary() {
-    return [this.changed ? '改动已写入，行为尚未验证。' : '指定检查未通过，结果待验证。', ...this.gaps, ...this.snapshot().checks].join('\n');
+    const gaps = this.gaps;
+    const guidance = !this.target.skipTests && gaps.some(g => g.includes('未覆盖分支所在行'))
+      ? [this.limitedChecks ? '已遵守本次检查范围，原测试未覆盖全部分支。' : '仍需针对上述分支的测试断言。'] : [];
+    return [this.changed ? '改动已写入，行为尚未验证。' : '指定检查未通过，结果待验证。',
+      ...gaps, ...guidance, ...this.snapshot().checks].join('\n');
   }
   finish() {
     this.finalized = true;
@@ -347,7 +382,7 @@ export class Delivery {
     this.requirements = undefined;
     this.invalidate();
     const next = inferCriteria(text);
-    if (next.readOnly || /改成只|只需/.test(text)) {
+    if (!preservationOnly(text) && (next.readOnly || /改成只|只需/.test(text))) {
       const skipTests = next.skipTests || (this.target.skipTests && !next.checks.includes('test'));
       this.target = { ...next, skipTests };
       this.automatic = false;
@@ -494,7 +529,7 @@ export class Delivery {
     if (this.target.behavior && this.changed) {
       const code = [...this.files].filter(p => sourceFile(p) && !testFile(p));
       if (code.length && !code.some(p => this.substantive.has(p))) missing.push('仅改动注释或空白，尚未修复实际逻辑');
-      if (this.testWasChanged() && /不(?:要)?改(?:动|写)?测试|保留测试|不(?:要)?修改测试|do not (?:edit|modify) tests/i.test(this.goal))
+      if (this.testWasChanged() && preserveTests([this.goal, ...this.instructions].join('\n')))
         missing.push('必须恢复用户要求保留的测试原文');
       if (!code.length && [...this.files].every(testFile) && !this.target.targets.some(testFile) &&
           !/修复测试|修好测试|fix tests?/i.test(this.goal)) missing.push('仅修改了测试，缺少实现改动');
@@ -519,13 +554,9 @@ export class Delivery {
     return missing;
   }
   pendingCommands(commands: readonly (readonly string[])[]) {
-    if (this.limitedChecks) {
-      const request = [this.goal,...this.instructions].join('\n');
-      const named = commands.filter(cmd => request.includes(cmd.join(' ')));
-      const selected = named.length ? named : commands.filter(cmd => cmd.some(arg=>testFile(arg) && request.includes(arg)));
-      if (selected.length) commands = selected;
-      else if (this.receipts.size) commands = commands.filter(cmd=>this.receipts.has(JSON.stringify(cmd)));
-      else if (commands.length>1 && !/(?:原|现有|已有)测试/.test(request)) return [];
+    commands = commands.filter(cmd => this.permitsCommand(cmd) && !(this.once(cmd) && this.checkAttempted(cmd)));
+    if (this.limitedChecks && this.receipts.size && ![this.goal,...this.instructions].some(restrictedCommand)) {
+      commands = commands.filter(cmd => this.receipts.has(JSON.stringify(cmd)) || this.explicitlyRequested(cmd));
     }
     const unresolved = [...this.unresolved].filter(key => {
       const receipt = this.receipts.get(key)!;
@@ -537,10 +568,11 @@ export class Delivery {
     if (this.automatic && this.uncovered.length) {
       const candidates = commands.filter(c => checkKind(c) === 'test');
       for (const path of this.uncovered) {
-        const next = selectTest(candidates, [path]);
-        if (!next) continue;
-        const key = JSON.stringify(next);
-        if (!this.receipts.get(key)?.current && !unresolved.some(cmd => JSON.stringify(cmd) === key)) unresolved.push([...next]);
+        const related = candidates.filter(cmd => this.related.get(JSON.stringify(cmd))?.has(path));
+        const preferred = selectTest(related.length ? related : candidates, [path]);
+        const next = preferred && !this.receipts.get(JSON.stringify(preferred))?.current ? preferred :
+          related.find(cmd => !this.receipts.get(JSON.stringify(cmd))?.current);
+        if (next && !unresolved.some(cmd => JSON.stringify(cmd) === JSON.stringify(next))) unresolved.push([...next]);
       }
     }
     if (this.automatic && !this.limitedChecks) {

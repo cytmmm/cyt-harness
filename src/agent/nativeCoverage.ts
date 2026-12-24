@@ -19,10 +19,10 @@ function alignedFields(source:string) {
     block.replace(/^([ \t]*[\p{L}_][\p{L}\p{N}_]*)[ \t]+(\*?[\w.]+)[ \t]*(?=\/\/|$)/gmu,'$1 $2'));
 }
 
-function targetsFor(root: string, changes: ReadonlyMap<string, Change>, suffix: string) {
+function targetsFor(root: string, changes: ReadonlyMap<string, Change>, suffix: string, canRead: (path: string) => boolean) {
   const targets: Target[] = [];
   for (const [path, { root: source, before, after }] of changes) {
-    if (!path.endsWith(suffix) || after === null || realpathSync(source) !== root) continue;
+    if (!path.endsWith(suffix) || after === null || !canRead(path) || realpathSync(source) !== root) continue;
     const file = workspacePath(path, root);
     if (!readFileSync(file).equals(Buffer.from(after))) throw new Error('检查前文件已变更 · ' + path);
     const changed: Target['changed'] = [];
@@ -47,7 +47,7 @@ export function nativeCoverage(workspace: string, changes: ReadonlyMap<string, C
   const go = argv[0] === 'go' && argv[1] === 'test';
   if (!go && !pythonRunner(argv)) return;
   const root = realpathSync(workspace);
-  const targets = go && !canRead('go.mod') ? [] : targetsFor(root, changes, go ? '.go' : '.py');
+  const targets = go && !canRead('go.mod') ? [] : targetsFor(root, changes, go ? '.go' : '.py', canRead);
   if (!targets.length && !go) return;
   const dir = mkdtempSync(join(tmpdir(), 'cyt-native-'));
   const close = () => rmSync(dir, { recursive: true, force: true });

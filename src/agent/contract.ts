@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import type { Criteria } from './intent.js';
 import { mergeCoverage, type PartialMatch } from './coverage.js';
-import { testFile } from './evidence.js';
+import { sourceFile, testFile } from './evidence.js';
+import { preserveTests, withoutPreservation } from './taskScope.js';
 import { measurement, response } from './observations.js';
 
 const label = z.string().trim().min(1);
@@ -43,6 +44,8 @@ const metric = /(?:低于|小于|少于|不超过|至少|[<>≤≥])\s*\d+(?:\.\
 const endpoint = /(?:HTTP|REST|网络|服务端|后端|请求|响应)接口|(?:HTTP|API|请求|服务|路由)\s*端点|端点\s*(?:\/|返回|响应|状态码)|(?<![\w./-])(?:endpoint|http)\b(?![./-])|(?:GET|POST|PATCH|PUT|DELETE)\s+\/|接口.{0,10}(?:路径|返回|状态码|请求|响应)/i;
 export function complexTask(goal: string, criteria: Criteria) {
   if (criteria.readOnly || !criteria.change) return false;
+  // A link destination is data inside the document, not a second deliverable.
+  goal = withoutPreservation(goal).replace(/(?:仅|只)?修改[^，。；,;\n]{0,16}(?:链接|网址|引用地址|跳转地址)\s*(?:改为|改成|指向|更新为|到)\s*[^，。；,;\s]+/g,'链接内容');
   const names = goal.match(/[\w/-]+(?:\.[\w-]+)*\.(?:[cm]?[jt]sx?|py|go|rs|md|txt|css|html|json|toml|ini|csv|ya?ml|java)\b/gi) ?? [];
   const independentChanges = goal.split(/[,，；;。\n]|以及|并且|然后|\band\b/i)
     .filter(clause => !/^\s*(?:应|需要|要求|预期|希望)(?:能)?实现/.test(clause))
@@ -83,11 +86,10 @@ export function stepLabels(plan: Contract) {
 }
 
 const testReference = /测试|用例|\btests?\b/i;
-const preserveTests = /(?:保留|保持|不(?:要)?(?:修改|改写|改动|改|动))\s*(?:原有|原|现有|已有)?的?\s*(?:测试|用例)|(?:测试|用例)(?:文件)?(?:保持不变|不变)|(?:preserve|keep|do not (?:edit|modify))\s+(?:the\s+)?(?:original\s+|existing\s+)?tests?\b/i;
 
 // Generic preservation can only refer to one unambiguous, explicitly tested file.
 function originalTest(request: string, expect: string, checks: Proof[], touched: ReadonlySet<string>) {
-  if (!preserveTests.test(request) || !testReference.test(expect) || [...touched].some(testFile)) return;
+  if (!preserveTests(request) || !testReference.test(expect) || [...touched].some(testFile)) return;
   const named = (request + '\n' + expect).match(/[\w/-]+(?:\.[\w-]+)*\.(?:[cm]?[jt]sx?|py|go)\b/gi) ?? [];
   if (named.some(testFile) || /\.[cm]?[jt]sx?\b|\.(?:py|go)\b/i.test(expect)) return;
   const candidates = new Set(checks.flatMap(check => check.tests?.map(test => test.path) ?? []));
@@ -148,18 +150,24 @@ export function assess(plan: Contract, result: Review, paths: Set<string>, proof
         required.some(path => !row.files.includes(path))) return pending('缺少与需求对应的实际文件差异');
     evidence.push(...row.files);
     if (kind === 'file') return { expect, state: '已写入', evidence, reason: row.reason };
-    const hits = cited.filter(check => check.matches.some(match => row.files.includes(match.path) && match.lines.length));
-    if (!hits.length && kind==='behavior') {
-      const tests = cited.filter(p=>p.kind==='test');
-      const combined = mergeCoverage(tests.flatMap(t=>t.partial ?? []));
-      const extra = tests.flatMap(t=>t.supplements ?? []).filter(s=>s.current && s.passed);
-      const proof = [...combined,...extra].find(s=>row.files.includes(s.path) && s.lines.length);
-      if (proof) return {expect,state:'已通过',evidence:[...evidence,'联合覆盖 · '+proof.path],reason:row.reason};
+    const tests = cited.filter(receipt => receipt.kind === 'test');
+    const hits = tests.flatMap(t => t.matches);
+    const combined = kind === 'behavior' ? [
+      ...mergeCoverage(tests.flatMap(t => t.partial ?? [])),
+      ...tests.flatMap(t => t.supplements ?? []).filter(s => s.current && s.passed),
+    ] : [];
+    const targets = row.files.filter(path => sourceFile(path) && !testFile(path));
+    if (!targets.length) return pending('缺少执行到对应改动的测试记录');
+    for (const path of targets) {
+      if (hits.some(hit => hit.path === path && hit.lines.length)) continue;
+      if (!combined.some(hit => hit.path === path && hit.lines.length))
+        return pending('缺少执行到对应改动的测试记录 · ' + path);
+      evidence.push('联合覆盖 · ' + path);
     }
-    if (!hits.length) return pending('缺少执行到对应改动的测试记录');
     if (kind === 'api' || kind === 'performance') {
       const line = row.observation.trim();
-      if (!line || /[\r\n]/.test(line) || !hits.some(r => r.output.split(/\r?\n/).some(s => s.trim() === line)))
+      if (!line || /[\r\n]/.test(line) || !tests.some(r => r.matches.some(hit => targets.includes(hit.path) && hit.lines.length) &&
+          r.output.split(/\r?\n/).some(s => s.trim() === line)))
         return pending('未找到审查所引用的原始测量或接口输出');
       const problem = kind === 'api' ? response(expect, line) : measurement(expect, line);
       if (problem) return pending(problem);

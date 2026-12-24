@@ -24,7 +24,7 @@ function failure(error) {
     return {environment:true, reason:'服务连接失败'};
   if (/已达到本次(?:费用| Token )预算/.test(reason)) return {environment:true, reason:'预算不足'};
   if (error.killed) return {reason:'CLI 执行超时'};
-  const diagnosis = reason.match(/任务计划缺少 (?:api|performance) 验收条件|工具结果超过预算|本次任务只读|检查期间文件已变更|阻止重复调用|模块依赖或读取权限已变化|独立审查格式无效|任务计划格式无效|独立审查未逐项返回唯一结论|停止重复审查|未验收|重复执行|没有执行权限|需要用户确认|轮数上限|待验证|无法继续|请在交互终端|工具调用与结果持续重复/);
+  const diagnosis = reason.match(/本次任务仅允许用户指定的完整命令|用户要求保留测试|测试文件已发生变化|模型响应中断|模型未返回完整回答|严格模式下命令或参数未获授权|工具输入无效|补充验证进程失败|任务计划缺少 (?:api|performance) 验收条件|工具结果超过预算|本次任务只读|检查期间文件已变更|阻止重复调用|模块依赖或读取权限已变化|独立审查格式无效|任务计划格式无效|独立审查未逐项返回唯一结论|停止重复审查|未验收|重复执行|没有执行权限|需要用户确认|轮数上限|待验证|无法继续|请在交互终端|工具调用与结果持续重复/);
   return {reason:diagnosis?.[0] ?? 'CLI 执行失败 · ' + (error.signal ?? error.code)};
 }
 

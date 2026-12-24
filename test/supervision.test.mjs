@@ -77,6 +77,20 @@ test('模型虚构检查、审查被禁止、缺少证据时不采纳执行结�
   }
 });
 
+test('多文件行为逐一核对引用，不能借用其他文件或构建命令的覆盖',()=>{
+  const files=['math.cjs','client.cjs'];
+  const requirement={...plan,acceptance:[{kind:'behavior',expect:'两个实现均工作',paths:files}]};
+  const testProof={kind:'test',argv:check,passed:true,current:true,output:'ok',matches:[{path:files[0],lines:[1]}]};
+  const other={...testProof,matches:[{path:files[1],lines:[2]}]};
+  const evaluate=(proof,checks)=>assess(requirement,verdict({files,checks}),new Set(files),[testProof,proof])[0];
+  assert.equal(evaluate(other,[1]).state,'待验证');
+  assert.equal(evaluate({...other,kind:'build'},[1,2]).state,'待验证');
+  assert.equal(evaluate(other,[1,2]).state,'已通过');
+  const extra={...other,matches:[],supplements:[{path:files[1],lines:[2],passed:true,current:true}]};
+  assert.equal(evaluate(extra,[1,2]).state,'已通过');
+  assert.equal(evaluate({...extra,supplements:[{...extra.supplements[0],current:false}]},[1,2]).state,'待验证');
+});
+
 test('迁移保留原文，独立审查收到一次脚本成功记录和两个路径，检查点可复核',async t=>{
   const request='仅执行一次 node move.cjs 迁移说明文件，只能通过脚本写入';
   const migration={...plan,goal:request,deliverables:['new.txt'],acceptance:[

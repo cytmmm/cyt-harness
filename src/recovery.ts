@@ -4,7 +4,7 @@ import { signature, type createRunLimits } from './runLimits.js';
 import { collectStream } from './stream.js';
 import type { Emit } from './events.js';
 import { setTimeout as wait } from 'node:timers/promises';
-import { APICallError, gateway, wrapLanguageModel, type LanguageModel, type ModelMessage } from 'ai';
+import { APICallError, InvalidResponseDataError, gateway, wrapLanguageModel, type LanguageModel, type ModelMessage } from 'ai';
 
 export type RecoveryOptions = {
   model: LanguageModel;
@@ -26,8 +26,34 @@ class Truncated extends Error {
   }
 }
 
+type RequestState = { compacted: boolean; modelError?: unknown };
+class InterruptedResponse extends Error {}
+const reconnectLimit = 2;
+const transientCodes = new Set([
+  'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'UND_ERR_SOCKET',
+  'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+function transientFailure(error: unknown) {
+  if (error instanceof InterruptedResponse) return true;
+  // 兼容接口在缺少结束标记时抛出此错误，其他响应格式错误仍需原样报告。
+  if (InvalidResponseDataError.isInstance(error)) return error.message === 'Response stream ended without a finish reason.';
+  // SDK 保留流式响应头的 HTTP 200，即使读取响应体时套接字已经断开。
+  if (APICallError.isInstance(error) && error.statusCode !== undefined && error.statusCode >= 300) {
+    return [408, 500, 502, 503, 504].includes(error.statusCode);
+  }
+  const seen = new Set<Error>();
+  while (error instanceof Error && !seen.has(error)) {
+    if (error.name === 'AbortError') return false;
+    if ('code' in error && typeof error.code === 'string' && transientCodes.has(error.code)) return true;
+    seen.add(error);
+    error = error.cause;
+  }
+  return false;
+}
+
 // 在 SDK 解析和执行工具之前拦截被截断的响应。
-export function guarded(model: LanguageModel, options: Pick<RecoveryOptions, 'limits' | 'onEvent' | 'signal' | 'stream'>, state: { compacted: boolean }) {
+export function guarded(model: LanguageModel, options: Pick<RecoveryOptions, 'limits' | 'onEvent' | 'signal' | 'stream'>, state: RequestState) {
   return wrapLanguageModel({
     model: typeof model === 'string' ? gateway(model) : model,
     middleware: {
@@ -40,12 +66,22 @@ export function guarded(model: LanguageModel, options: Pick<RecoveryOptions, 'li
           toolsHash: signature(params.tools ?? []),
         });
         state.compacted = false;
-        const result = options.stream
-          ? await collectStream(await doStream(), options.onEvent ?? (() => {}), options.signal)
-          : await doGenerate();
+        let result;
+        try {
+          result = options.stream
+            ? await collectStream(await doStream(), options.onEvent ?? (() => {}), options.signal)
+            : await doGenerate();
+        } catch (error) {
+          state.modelError = error;
+          throw error;
+        }
         const usage = readUsage(result.usage);
         options.onEvent?.({ type: 'usage', model: id, ...usage });
         options.limits?.record(id, usage.input, usage.output, usage.cached);
+        if (result.finishReason.unified === 'interrupted') {
+          state.modelError = new InterruptedResponse('模型响应中断，已丢弃未完成的输出和工具调用');
+          throw state.modelError;
+        }
         if (result.finishReason.unified === 'length' || result.finishReason.raw === 'max_tokens') {
           const text = result.content.map(part => part.type === 'text' ? part.text : '').join('');
           throw new Truncated(text, result.content.some(part => part.type === 'tool-call'), usage.input);
@@ -60,7 +96,7 @@ type Request = { model: LanguageModel; messages: ModelMessage[]; maxOutputTokens
 
 export function createRecovery(options: RecoveryOptions) {
   const { signal, compact } = options;
-  const state = { compacted: false };
+  const state: RequestState = { compacted: false };
   let model = guarded(options.model, options, state);
   let switched = false;
 
@@ -71,11 +107,13 @@ export function createRecovery(options: RecoveryOptions) {
     let maxOutputTokens = 8192;
     let messages = initial;
     let retries = 0;
+    let reconnects = 0;
     let overloaded = 0;
     let continuations = 0;
     let prefix = '';
     while (true) {
       signal?.throwIfAborted();
+      state.modelError = undefined;
       try {
         options.limits?.beforeRequest(model.modelId);
         options.onEvent?.({ type: 'request', model: model.modelId, prefix,
@@ -103,6 +141,17 @@ export function createRecovery(options: RecoveryOptions) {
           continue;
         }
 
+        // 同样的网络异常也可能由执行工具或回调引发，只有模型请求本身可以重放。
+        if (error !== state.modelError) throw error;
+        if (transientFailure(error)) {
+          if (reconnects >= reconnectLimit) throw error;
+          overloaded = 0;
+          const delay = 500 * 2 ** reconnects + Math.floor(Math.random() * 250);
+          reconnects++;
+          options.onEvent?.({ type: 'notice', text: '模型请求中断，正在重试当前请求 · ' + reconnects + '/' + reconnectLimit });
+          await wait(delay, undefined, { signal });
+          continue;
+        }
         if (!APICallError.isInstance(error)) throw error;
         const status = error.statusCode;
         const tooLong = status === 413 || (status === 400 &&
