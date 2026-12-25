@@ -109,6 +109,15 @@ test('拒绝任意代码用例、依赖外部对象的模块及缺失的断言',
   assert.equal(result.matches.length,0);
 });
 
+test('嵌套条件只记录实际走过的分支，保留原函数的返回值',async()=>{
+  const source='module.exports=x=>x<0?(x===-1?null:42):0;';
+  const part={path,points:[{line:1,offset:source.indexOf('42'),hit:false}]};
+  const input={reason:'负数分支',cases:[{args:[-1],expected:null}]};
+  assert.deepEqual((await verifyExamples(part,source,input)).matches,[]);
+  input.cases.push({args:[-2],expected:42});
+  assert.deepEqual((await verifyExamples(part,source,input)).matches,[{path,lines:[1]}]);
+});
+
 const linked="const unit = require('./lib/unit.cjs');\nmodule.exports=x=>x<0?null:x+unit;\n";
 const linkedFiles={'lib/unit.cjs':"module.exports=require('./settings.json').step;",'lib/settings.json':'{"step":1}'};
 function install(root) {

@@ -1,4 +1,4 @@
-import { pythonRunner } from './checks.js';
+import { emptySuite, pythonRunner } from './checks.js';
 import { posix } from 'node:path';
 import type * as TS from 'typescript';
 import { createRequire } from 'node:module';
@@ -77,7 +77,7 @@ export function selectTest(commands: readonly (readonly string[])[], files: stri
 
 export function failureAdvice(error: { argv: string[]; exitCode: number; message: string }) {
   const reason = error.message;
-  const detail = error.exitCode === 0 ? '没有有效测试。检查测试发现规则、文件名和过滤条件。'
+  const detail = error.exitCode === 0 || emptySuite(reason, error.argv, error.exitCode) ? '没有有效测试。检查测试发现规则、文件名和过滤条件。'
     : /MODULE_NOT_FOUND|Cannot find module|ModuleNotFoundError|ERR_MODULE_NOT_FOUND/i.test(reason)
       ? '检查导入路径、项目入口与依赖清单，先确定缺失项。'
     : /AssertionError|ERR_ASSERTION|expected.+(?:equal|received)|assertion failed/i.test(reason)

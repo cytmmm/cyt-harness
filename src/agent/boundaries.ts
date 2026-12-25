@@ -1,3 +1,4 @@
+import { boundaryProbes } from './boundaryProbes.js';
 import { moduleGraph } from './boundaryModules.js';
 import { execFile } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
@@ -13,9 +14,8 @@ export type Examples = z.infer<typeof examples>;
 // compileFunction receives the original function body without a CommonJS prefix.
 // No workspace, host objects, provider configuration or tool access in the context.
 const runner = String.raw`
-const {Session}=require('node:inspector');
 const {createContext,runInContext,compileFunction}=require('node:vm');
-const {graph,cases}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const {graph,cases,instrumented}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
 function registerModules(){
   const modules=new Map();
   return (id,links,body,json)=>{
@@ -38,33 +38,41 @@ function registerModules(){
     return load;
   };
 }
-const session=new Session();
-session.connect();
+const session=instrumented===undefined ? new (require('node:inspector').Session)() : undefined;
+session?.connect();
 const post=(method,params={})=>new Promise((resolve,reject)=>
   session.post('Profiler.'+method,params,(e,r)=>e?reject(e):resolve(r)));
 (async()=>{
-  await post('enable');
-  await post('startPreciseCoverage',{callCount:true,detailed:true});
-  const values=[];
-  for(const sample of cases){
+  if(session){
+    await post('enable');
+    await post('startPreciseCoverage',{callCount:true,detailed:true});
+  }
+  const hits=[];
+  function evaluate(sample,trace){
     const ctx=createContext(Object.create(null),{codeGeneration:{strings:false,wasm:false}});
     const register=runInContext('('+registerModules.toString()+')()',ctx);
+    const traceState=trace && runInContext('(()=>{const hits=new Set();return {hits,bindings:{__cytRecordHit:n=>hits.add(n)}}})()',ctx);
     let entry;
     for(const {path,content,imports} of graph){
       const json=path.endsWith('.json');
       const filename=path===graph.at(-1).path?'cyt-boundary.cjs':'cyt-dependency/'+path;
-      const body=json?content:compileFunction(content,['exports','require','module'],{parsingContext:ctx,filename});
+      const probe=trace && filename==='cyt-boundary.cjs';
+      const body=json?content:compileFunction(probe?instrumented:content,['exports','require','module'],
+        {parsingContext:ctx,filename,contextExtensions:probe?[traceState.bindings]:[]});
       entry=register(path,JSON.stringify(imports),body,json);
     }
     ctx.runSample=entry();
     const args=JSON.stringify(JSON.stringify(sample.args));
     const output=runInContext('JSON.stringify(runSample(...JSON.parse('+args+')),(_k,v)=>{if(v===undefined || typeof v==="bigint" || typeof v==="function" || typeof v==="symbol" || typeof v==="number"&&!Number.isFinite(v) || v instanceof Promise)throw Error("non JSON result");return v})',ctx);
-    values.push(JSON.parse(output));
+    if(trace) hits.push(...traceState.hits);
+    return JSON.parse(output);
   }
-  const {result}=await post('takePreciseCoverage');
+  const values=cases.map(sample=>evaluate(sample,false));
+  const traced=session?undefined:cases.map(sample=>evaluate(sample,true));
+  const {result}=session?await post('takePreciseCoverage'):{result:[]};
   const scripts=result.filter(s=>s.url==='cyt-boundary.cjs').map(s=>s.functions);
-  process.stdout.write(JSON.stringify({values,scripts}));
-})().catch(e=>{console.error(e.message);process.exitCode=1}).finally(()=>session.disconnect());
+  process.stdout.write(JSON.stringify({values,scripts,hits,traced}));
+})().catch(e=>{console.error(e.message);process.exitCode=1}).finally(()=>session?.disconnect());
 `;
 
 export async function verifyExamples(part: PartialMatch, source: string, proposed: Examples, signal?: AbortSignal, timeout=60_000,
@@ -75,7 +83,9 @@ export async function verifyExamples(part: PartialMatch, source: string, propose
   if (!graph || graph.length!==dependencies.length+1) throw new Error('补充验证需要独立函数或已授权的静态本地依赖');
   const {cases} = examples.parse(proposed);
   if (!cases.length) throw new Error('未提供可执行的边界样例');
-  const args = ['--permission', ...(process.allowedNodeEnvironmentFlags.has('--allow-inspector') ? ['--allow-inspector'] : []), '--input-type=commonjs', '-e', runner];
+  const inspector = process.allowedNodeEnvironmentFlags.has('--allow-inspector');
+  const instrumented = inspector ? undefined : boundaryProbes(part, source);
+  const args = ['--permission', ...(inspector ? ['--allow-inspector'] : []), '--input-type=commonjs', '-e', runner];
   const stdout = await new Promise<string>((resolve,reject) => {
     const child = execFile(process.execPath,args,{env:{SystemRoot:process.env.SystemRoot},timeout,signal,encoding:'utf8'},
       (err, out, stderr) => {
@@ -84,11 +94,16 @@ export async function verifyExamples(part: PartialMatch, source: string, propose
         else resolve(out);
       });
     child.stdin!.on('error',error=>{if ((error as NodeJS.ErrnoException).code!=='EPIPE') reject(error);});
-    child.stdin!.end(JSON.stringify({graph,cases}));
+    child.stdin!.end(JSON.stringify({graph,cases,instrumented}));
   });
-  const {values,scripts} = z.object({values:z.array(z.json()),scripts:z.array(z.unknown())}).parse(JSON.parse(stdout));
-  if (values.length !== cases.length || !scripts.length) throw new Error('补充验证没有完整的运行结果');
+  const {values,scripts,hits,traced} = z.object({
+    values:z.array(z.json()), scripts:z.array(z.unknown()), hits:z.array(z.int().nonnegative()), traced:z.array(z.json()).optional(),
+  }).parse(JSON.parse(stdout));
+  if (values.length !== cases.length || (inspector ? !scripts.length : !isDeepStrictEqual(values,traced))) throw new Error('补充验证没有完整的运行结果');
   const failures = cases.flatMap(({args,expected},i)=>isDeepStrictEqual(values[i],expected)?[]:[{args,expected,actual:values[i]}]);
-  const matches = failures.length ? [] : mergeCoverage([part,...scripts.map(fn=>additionalHits(part,fn))]);
+  const observed = new Set(hits);
+  const extra = inspector ? scripts.map(fn=>additionalHits(part,fn)) :
+    [{path:part.path, points:part.points.map(p=>({...p,hit:observed.has(p.offset)}))}];
+  const matches = failures.length ? [] : mergeCoverage([part,...extra]);
   return {failures,matches};
 }

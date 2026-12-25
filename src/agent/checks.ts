@@ -43,8 +43,15 @@ export function checkKind(argv: readonly string[]): Check | undefined {
   if (['cargo','go'].includes(program ?? '') && args[0] === 'build') return 'build';
 }
 
-export function emptySuite(output: string, argv: readonly string[] = []) {
+export function emptySuite(output: string, argv: readonly string[] = [], exitCode = 0) {
   const python = pythonRunner(argv);
+  // Python 3.12+ unittest and pytest use 5 for an empty suite. Require
+  // matching output as well, so import errors and other failures stay visible.
+  if (exitCode !== 0) {
+    if (exitCode !== 5 || !python) return false;
+    return python.name === 'unittest' ? /^Ran 0 tests? in /m.test(output) && /^NO TESTS RAN\s*$/m.test(output)
+      : /\bno tests ran\b/i.test(output);
+  }
   if (python?.name === 'unittest' || !argv.length && /^Ran \d+ tests? in /m.test(output)) {
     const count = Number(output.match(/^Ran (\d+) tests? in /m)?.[1]);
     const skipped = Number(output.match(/^OK \([^\n]*skipped=(\d+)/m)?.[1] ?? 0);

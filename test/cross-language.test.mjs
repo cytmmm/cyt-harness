@@ -49,6 +49,10 @@ test('检查识别排除只列清单、空套件与全部跳过，保留正常�
   assert.equal(checkKind(['go','test','-list','.']),undefined);
   assert.equal(checkKind(['go','test','./...']),'test');
   assert.ok(emptySuite('Ran 0 tests in 0.1s\nOK',py));
+  assert.ok(emptySuite('Ran 0 tests in 0.000s\n\nNO TESTS RAN\n',py,5));
+  assert.ok(emptySuite('no tests ran in 0.01s',['pytest'],5));
+  assert.ok(!emptySuite('ModuleNotFoundError: missing',py,5));
+  assert.ok(!emptySuite('NO TESTS RAN',['node','--test'],5));
   assert.ok(emptySuite('Ran 2 tests in 0.1s\nOK (skipped=2)',py));
   assert.ok(!emptySuite('Ran 2 tests in 0.1s\nOK (skipped=1)',py));
   assert.ok(emptySuite('1 skipped in 0.02s',['pytest','-q']));

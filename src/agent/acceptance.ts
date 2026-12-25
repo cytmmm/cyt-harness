@@ -26,7 +26,7 @@ export { checkKind, emptySuite, type Check } from './checks.js';
 
 export class CheckFailure extends Error {
   constructor(readonly argv: string[], readonly exitCode: number, output: string) {
-    super((exitCode ? '进程失败 · ' + exitCode : '未发现有效测试') + '\n' + output);
+    super((exitCode && !emptySuite(output, argv, exitCode) ? '进程失败 · ' + exitCode : '未发现有效测试') + '\n' + output);
   }
 }
 
@@ -516,7 +516,8 @@ export class Delivery {
     if (!kind) return;
     this.active = true;
     const key = JSON.stringify(argv);
-    const empty = kind === 'test' && emptySuite(output, argv);
+    const empty = kind === 'test' && !execution.timeout && (passed || execution.exitCode !== undefined) &&
+      emptySuite(output, argv, execution.exitCode);
     const current = start === this.version;
     if (kind === 'test' && this.reproduction && execution.environment) {
       const observation = observe(argv, execution.inputs ?? tests, output, passed && !empty, execution.environment);
@@ -536,7 +537,7 @@ export class Delivery {
     if (start >= 0) this.checkHistory.push({
       argv: [...argv], passed: passed && !empty && current, writes: this.writes.length,
       round: this.round, revision: start, digest: signature(output), exitCode: execution.exitCode,
-      result: execution.timeout ? 'timeout' : !current ? 'changed' : !passed ? 'failed' : empty ? 'empty' : 'passed',
+      result: execution.timeout ? 'timeout' : !current ? 'changed' : empty ? 'empty' : !passed ? 'failed' : 'passed',
     });
     this.invalidate();
     for (const item of this.supplements) if (item.passed && JSON.stringify(item.argv) === key) item.current = false;
