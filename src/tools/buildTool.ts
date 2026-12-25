@@ -7,6 +7,8 @@ import type { Session } from './todoWrite.js';
 
 export type PermissionRequest = { name: string; input: unknown; workspace?: string; actor?: string; reason?: string; grantKey?: string; always?: { label: string; save(): void } };
 export type ToolContext = {
+  baseline?: boolean;
+  beforeEdit?: (path: string) => Promise<void>;
   delivery?: import('../agent/acceptance.js').Delivery;
   actor?: string;
   runtime?: Runtime;
@@ -78,8 +80,16 @@ export function buildTool<Schema extends z.ZodType, Output>(definition: Definiti
     }
     function invoke(): Awaited<Output> | Promise<Awaited<Output>> {
       if (context.signal?.aborted) return Promise.reject(context.signal.reason);
-      const output = definition.execute(validate(input), context);
-      return output instanceof Promise ? output.then(finish) : finish(output as Awaited<Output>);
+      const validated = validate(input);
+      const run = () => {
+        context.signal?.throwIfAborted();
+        const output = definition.execute(validated, context);
+        return output instanceof Promise ? output.then(finish) : finish(output as Awaited<Output>);
+      };
+      if (context.beforeEdit && (name === 'editFile' || name === 'writeFile')) {
+        return context.beforeEdit((validated as {path: string}).path).then(run);
+      }
+      return run();
     }
     const pending = runHooks('beforeToolUse', event);
     return pending ? pending.then(invoke) : invoke();

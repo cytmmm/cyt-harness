@@ -1,4 +1,6 @@
-import { lstatSync, readFileSync } from 'node:fs';
+import { Reproduction } from './reproduction.js';
+import { observe } from './scenarioResults.js';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { posix } from 'node:path';
 import { workspacePath } from '../tools/workspace.js';
 import type { ToolContext } from '../tools/buildTool.js';
@@ -9,7 +11,7 @@ export { report, formatReport, type Report } from './deliveryReport.js';
 import { directTestTargets, sameTests, type TestSource } from './testSources.js';
 import { createTwoFilesPatch } from 'diff';
 import { assess, stepLabels, type Contract, type Review, type Assessment } from './contract.js';
-import { inferCriteria, type Criteria } from './intent.js';
+import { inferCriteria, requestsRepair, type Criteria } from './intent.js';
 import { sourceFile, substantive, testFile, selectTest } from './evidence.js';
 export { criteria, inferCriteria, type Criteria } from './intent.js';
 import { capture, mergeCoverage, type PartialMatch, type Match, type Change } from './coverage.js';
@@ -29,9 +31,29 @@ export class CheckFailure extends Error {
 }
 
 type BoundarySources = Map<string, { files:TestSource[]; check:()=>void }>;
-type Receipt = { root?: string; sources:BoundarySources; partial: PartialMatch[]; kind: Check; output: string; tests: TestSource[]; argv: string[]; passed: boolean; current: boolean; matches: Match[] };
+type Receipt = { inputs?: TestSource[]; root?: string; sources:BoundarySources; partial: PartialMatch[]; kind: Check; output: string; tests: TestSource[]; argv: string[]; passed: boolean; current: boolean; matches: Match[] };
 export class Delivery {
   readonly files = new Set<string>();
+  reproduction?: Reproduction;
+  enableReplay() {
+    if (this.target.change && this.target.behavior && !this.target.readOnly && !this.target.skipTests && !this.reproduction &&
+        [this.goal, ...this.instructions].some(requestsRepair)) {
+      this.reproduction = new Reproduction();
+      if (!this.requirements) this.replan();
+    }
+  }
+  get implementationStarted() {
+    return this.writes.some(row => !testFile(row.path) || row.action !== 'create');
+  }
+  originalFiles(workspace: string) {
+    const files = new Map<string, string | null>();
+    for (const [path, change] of this.expected) {
+      if (realpathSync(change.root) !== realpathSync(workspace)) throw new Error('基线无法跨工作区重建');
+      if (testFile(path) && change.before === null) continue;
+      files.set(path, change.before);
+    }
+    return files;
+  }
   private uncertain = new Set<string>();
   interrupted(names: string[]) {
     for (const name of names) {
@@ -62,7 +84,7 @@ export class Delivery {
   private startedChecks = new Set<string>();
   private startedScripts = new Set<string>();
   private checkAttempted(argv: readonly string[]) {
-    return this.startedChecks.has(JSON.stringify(argv)) ||
+    return !!this.reproduction?.has(argv) || this.startedChecks.has(JSON.stringify(argv)) ||
       this.checkHistory.some(c => JSON.stringify(c.argv) === JSON.stringify(argv));
   }
   once(argv: readonly string[]) {
@@ -123,7 +145,7 @@ export class Delivery {
     }));
     const key = signature([this.instructions, [...this.tools].sort(), changes, scripts, checks.map(({ output: _, ...receipt }) => receipt)]);
     if (this.previousReview.has(key)) throw new Error('独立审查后没有新改动或新证据，已停止重复审查');
-    return { key, data: { scripts, combined, checkHistory: this.checkHistory, tools: [...this.tools], constraints: this.requirements!.constraints, acceptance: this.requirements!.acceptance, changes, checks, writes: this.writes.filter(row => this.files.has(row.path)) } };
+    return { key, data: { scripts, combined, reproduction: this.reproduction?.summary(false, false, false), checkHistory: this.checkHistory, tools: [...this.tools], constraints: this.requirements!.constraints, acceptance: this.requirements!.acceptance, changes, checks, writes: this.writes.filter(row => this.files.has(row.path)) } };
   }
   reviewed(key: string, value: Review) {
     const items = assess(this.requirements!, value, this.files, this.proofs(),
@@ -149,6 +171,10 @@ export class Delivery {
   private retries = 0;
   restore(previous: Report) {
     this.retries = previous.recoveries;
+    if (previous.reproduction) {
+      this.reproduction = new Reproduction();
+      this.reproduction.restore(previous.reproduction);
+    }
     this.tools = new Set(previous.tools);
     this.checkHistory = structuredClone(previous.checkHistory ?? []);
     this.failures = new Set(previous.unresolvedTools ?? []);
@@ -212,9 +238,13 @@ export class Delivery {
   private get implementation() {
     return [...this.files].filter(path => sourceFile(path) && !testFile(path));
   }
-  coverage(root: string, argv: readonly string[], canRead: (path: string) => boolean) {
+  coverage(root: string, argv: readonly string[], canRead: (path: string) => boolean, copy?: string) {
     const changes = new Map(this.implementation.filter(path => this.substantive.has(path) && canRead(path))
-      .map(path => [path, this.expected.get(path)!]));
+      .map(path => {
+        const change = this.expected.get(path)!;
+        return [path, copy && realpathSync(change.root) === realpathSync(root) ? { ...change, root: copy } : change] as const;
+      }));
+    if (copy) root = copy;
     if (['python3','python','pytest','go'].includes(argv[0] ?? '')) return nativeCoverage(root, changes, argv, canRead);
     const v8 = capture(root, changes, canRead);
     if (v8) return { env: { NODE_V8_COVERAGE: v8.dir }, close: v8.close, matches: () => v8.matches(), details: () => v8.details() };
@@ -310,6 +340,7 @@ export class Delivery {
     }
     if (this.preview?.omissions.length) gaps.push(...this.preview.omissions);
     if (!this.behavior || !this.changed) return gaps;
+    if (this.reproduction) gaps.push(...this.reproduction.gaps);
     if (this.target.skipTests) gaps.push('按要求未运行测试');
     if (this.testWasChanged()) gaps.push('已有测试同时被改动，无法确认原有断言仍然通过');
     if (!this.implementation.length) gaps.push('没有可关联的实现改动');
@@ -338,8 +369,10 @@ export class Delivery {
   finish() {
     this.finalized = true;
     this.state = this.needsEvidence ? '待验证' : '完成';
-    const stage = this.receipts.size ? '检查通过' : '已回读文件，未运行验证命令';
-    this.update(this.needsEvidence ? this.changed ? '已回读文件，结果待验证' : '检查未通过，待验证' : stage);
+    const repair = this.reproduction?.summary(!this.needsEvidence, false, false);
+    if (repair) this.update(repair.status);
+    else if (this.needsEvidence) this.update(this.changed ? '已回读文件，结果待验证' : '检查未通过，待验证');
+    else this.update(this.receipts.size ? '检查通过' : '已回读文件，未运行验证命令');
   }
   private version = 0;
   private unresolved = new Set<string>();
@@ -353,8 +386,8 @@ export class Delivery {
   get enabled() { return this.active; }
   get revision() { return this.version; }
   private replan() {
-    this.plan = ['核对目标与项目现状', ...(this.target.change ? ['实施改动并回读'] : []),
-      ...this.target.checks.map(k => '验证 ' + k), '交付实际结果'];
+    this.plan = ['核对目标与项目现状', ...(this.reproduction ? ['复现问题并记录回归基线'] : []), ...(this.target.change ? ['实施改动并回读'] : []),
+      ...this.target.checks.map(k => '验证 ' + k), ...(this.reproduction ? ['重放原场景，核对新增失败'] : []), '交付实际结果'];
   }
   setInitialIntent(target: Criteria) {
     this.target = structuredClone(target);
@@ -436,7 +469,7 @@ export class Delivery {
       for (const receipt of this.receipts.values()) {
         if (!receipt.passed || !receipt.current) continue;
         const root = receipt.root ?? this.expected.values().next().value?.root;
-        if (root) sameTests(root, receipt.tests);
+        if (root) sameTests(root, receipt.inputs?.length ? receipt.inputs : receipt.tests);
         for (const part of receipt.partial) receipt.sources.get(part.path)?.check();
       }
       this.checked = true;
@@ -448,6 +481,7 @@ export class Delivery {
     }
   }
   private expireChecks() {
+    this.reproduction?.invalidate();
     for (const item of this.supplements) item.current = false;
     for (const [key, r] of this.receipts) {
       r.current = false;
@@ -477,13 +511,28 @@ export class Delivery {
     this.update('已写入，核对影响范围');
   }
   record(argv: string[], passed: boolean, start: number, output: string, matches: Match[] = [], tests: TestSource[] = [], partial: PartialMatch[] = [], sources:BoundarySources = new Map(),
-      execution: { root?: string; exitCode?: number; timeout?: boolean } = {}) {
+      execution: { root?: string; exitCode?: number; timeout?: boolean; baseline?: boolean; environment?: string; inputs?: TestSource[] } = {}) {
     const kind = checkKind(argv);
     if (!kind) return;
     this.active = true;
     const key = JSON.stringify(argv);
     const empty = kind === 'test' && emptySuite(output, argv);
     const current = start === this.version;
+    if (kind === 'test' && this.reproduction && execution.environment) {
+      const observation = observe(argv, execution.inputs ?? tests, output, passed && !empty, execution.environment);
+      if ((execution.baseline || !this.implementationStarted) && current && !execution.timeout) {
+        this.reproduction.baseline(argv, observation, !!execution.baseline);
+        if (execution.baseline) {
+          this.update(observation.status === 'assertion' ? '已复现失败断言' :
+            observation.status === 'passed' ? '已记录通过的回归用例' : '无法确认原始失败断言');
+          return;
+        }
+      } else {
+        const linked = matches.length > 0 || partial.some(p => p.points.some(point => point.hit));
+        this.reproduction.replay(argv, observation, linked, current);
+      }
+    }
+    if (execution.baseline) return;
     if (start >= 0) this.checkHistory.push({
       argv: [...argv], passed: passed && !empty && current, writes: this.writes.length,
       round: this.round, revision: start, digest: signature(output), exitCode: execution.exitCode,
@@ -491,7 +540,7 @@ export class Delivery {
     });
     this.invalidate();
     for (const item of this.supplements) if (item.passed && JSON.stringify(item.argv) === key) item.current = false;
-    this.receipts.set(key, { root: execution.root, sources, kind, output, tests, partial, argv, passed: passed && !empty, current, matches });
+    this.receipts.set(key, { inputs: execution.inputs, root: execution.root, sources, kind, output, tests, partial, argv, passed: passed && !empty, current, matches });
     if (!passed || empty || !current) this.unresolved.add(key);
     else if (current) this.unresolved.delete(key);
     this.update(!current ? '检查期间文件变化，需重验' : empty ? '未发现测试' : passed ? '检查通过' : '分析失败原因');
@@ -553,15 +602,21 @@ export class Delivery {
     return missing;
   }
   pendingCommands(commands: readonly (readonly string[])[]) {
-    commands = commands.filter(cmd => this.permitsCommand(cmd) && !(this.once(cmd) && this.checkAttempted(cmd)));
+    commands = commands.filter(cmd => !(this.target.skipTests && checkKind(cmd) === 'test') && this.permitsCommand(cmd) && !(this.once(cmd) && this.checkAttempted(cmd)));
     if (this.limitedChecks && this.receipts.size && ![this.goal,...this.instructions].some(restrictedCommand)) {
       commands = commands.filter(cmd => this.receipts.has(JSON.stringify(cmd)) || this.explicitlyRequested(cmd));
     }
-    return planChecks(commands, {
+    const planned = planChecks(commands, {
       receipts: this.receipts, unresolved: this.unresolved, automatic: this.automatic,
       limitedChecks: this.limitedChecks, uncovered: this.uncovered, related: this.related,
       files: this.files, checks: this.target.checks,
     });
+    const queue = new Map<string, string[]>();
+    for (const argv of [...this.reproduction?.pending ?? [], ...planned]) {
+      const key = JSON.stringify(argv);
+      if (commands.some(c => JSON.stringify(c) === key)) queue.set(key, argv);
+    }
+    return [...queue.values()];
   }
   challenge(missing: string[]) {
     const key = signature([this.instructions, [...this.expected].sort(), missing]);
@@ -590,7 +645,8 @@ export class Delivery {
       (this.changed || [...this.receipts.values()].some(r => r.current && r.passed));
     const outcome = missing.length ? 'blocked' : verified ? checks.length ? 'verified' : 'written'
       : this.changed || this.failedInspection.length ? 'unverified' : 'answer';
-    return { state: this.state, supplements:structuredClone(this.supplements), scripts: structuredClone(this.scripts), checkHistory: structuredClone(this.checkHistory), tools: [...this.tools], writes: structuredClone(this.writes), contract: structuredClone(this.requirements), assessment: structuredClone(this.items),
+    const reproduction = this.reproduction?.summary(verified, this.state === '等待确认' || this.state === '中断', this.state === '失败');
+    return { state: this.state, reproduction, supplements:structuredClone(this.supplements), scripts: structuredClone(this.scripts), checkHistory: structuredClone(this.checkHistory), tools: [...this.tools], writes: structuredClone(this.writes), contract: structuredClone(this.requirements), assessment: structuredClone(this.items),
       review: structuredClone(this.preview), additions: [...this.instructions],
       outcome, evidence: structuredClone(evidence), unresolvedTools: [...this.failures], gaps: this.gaps, pendingChecks: [...this.receipts.values()].filter(r => !this.target.skipTests || r.kind !== 'test').map(r => [...r.argv]), impact: [...this.impact],
       goal: this.goal, stage: this.stage, criteria: structuredClone(this.target), files: [...this.files], checks,

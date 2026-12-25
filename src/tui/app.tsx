@@ -99,7 +99,6 @@ export function App(props: Props) {
   const [regular] = useState(() => new Editor());
   const [privateEditor] = useState(() => new Editor());
   const [search] = useState(() => new Editor());
-  const [begun, setBegun] = useState(false);
   const [searching, setSearching] = useState(false);
   const [pick, setPick] = useState(0);
   const [hidden, setHidden] = useState(false);
@@ -359,8 +358,19 @@ export function App(props: Props) {
     }
   }
 
+  const welcome = !history && !entries.length && !started && !panel && !current && !showPicker && !suggestion
+    && !(editor.value.startsWith('/') && editor.value.includes(' ')) && !editor.value.includes('\n') && stringWidth(editor.value) < cols - 5;
+  const example = props.setupIssue ? (props.canCalculate === false ? '/help' : '/calc 1 + 2')
+    : props.startup ? '/brief' : cols >= 36 ? '只读分析这个项目，怎么启动？' : '项目怎么启动？';
+  const offer = welcome && !editor.value && cols >= 20;
+
   useEditorInput((input, key) => {
-    setBegun(true);
+    if (offer && key.tab && !key.shift && !key.ctrl && !key.meta) {
+      editor.set(example);
+      setHidden(true);
+      redraw(n => n + 1);
+      return;
+    }
     if (key.ctrl && (input === 'c' || input === 'd')) {
       if (running.current && input === 'c') {
         running.current.abort();
@@ -561,7 +571,6 @@ export function App(props: Props) {
     started ? '' : searching ? 'Esc 返回' : editor.value ? 'Ctrl+J 换行' : '/ 命令   @ 文件';
   const paused = controller.current.waiting;
   const evidence = delivery && evidenceSummary(delivery);
-  const welcome = !history && !begun && !entries.length && !started && !panel && !current && !showPicker && !suggestion;
   const controls = [steering.current && 'Enter 补充', steering.current && (paused ? 'Ctrl+P 继续' : 'Ctrl+P 暂停'),
     'Esc 停止', showLog ? 'Ctrl+O 收起' : 'Ctrl+O 明细'].filter(Boolean).join(' · ');
   return <>
@@ -580,7 +589,7 @@ export function App(props: Props) {
       </>}
     </Box>}
     {welcome && <Welcome cols={cols} rows={rows} model={props.model} path={runtime.root} mode={props.mode()}
-      issue={props.setupIssue} startup={props.startup} canCalculate={props.canCalculate}/>}
+      issue={props.setupIssue} startup={props.startup} buddy={buddy}/>}
     {panel && !started && !current && !showPicker && <Tasks {...props} session={props.currentSession()}
       page={taskPage} size={Math.max(1, rows - 13)}
       allowedTools={privateMode ? !allowedTools || allowedTools.includes('todoWrite') ? privatePanelTools : noTools : allowedTools}/>}
@@ -604,15 +613,18 @@ export function App(props: Props) {
       <Text dimColor>← → 选择 · Enter 确认 · Esc 忽略</Text>
     </Box>}
     {showPicker && <Picker pending={fileQuery !== undefined && (files?.dir !== dir || !!files?.error)} options={options} selected={focus} title={title} height={height} cols={cols}/>}
-    {buddy.enabled && <Companion pet={buddy} mood={current ? '(o_?) 等你确认' : started && paused ? '(-.-) 已暂停' : started ?
+    {!welcome && buddy.enabled && <Companion pet={buddy} mood={current ? '(o_?) 等你确认' : started && paused ? '(-.-) 已暂停' : started ?
       active.length ? '(o.o) 正在操作' : '(-_-) 思考中' : mood}/>}
     {!!started && !current && <Text color={muted}> {controls}</Text>}
     {current ? <Approval request={current.request} yes={approval === 'yes'} alwaysSelected={approval === 'always'} offset={offset} size={page}/> :
       <Composer editor={inputEditor} busy={!!started} cols={cols} history={searching}
-        hint={started ? steering.current ? ' 输入补充要求' : undefined : latest && (latest.report || latest.lines.length) ?
+        hint={offer ? ' ' + example : started ? steering.current ? ' 输入补充要求' : undefined : latest && (latest.report || latest.lines.length) ?
           (latest.saved && !latest.stopped ? ' Ctrl+G 本次结果 ·' : '') + (showLog ? ' Ctrl+O 收起' : ' Ctrl+O 执行明细') : undefined}/>}
     {!current && commandHint && <Text color={gold}>  {hint}</Text>}
-    {welcome ? <Text color={muted}> / 命令   @ 文件   /help 帮助</Text> : <Status compact={!details && process.env.HARNESS_VERBOSE !== '1'} mode={props.mode()} model={model} tokens={tokens} cache={cache} bytes={bytes} budget={currentBudget} cols={cols}
+    {welcome ? <Text color={muted} wrap="truncate-end">
+      {offer ? <Text color={mint}> Tab 填入示例</Text> : ' Enter 发送'}
+      {cols >= 48 ? '    / 命令    @ 文件    /help 帮助' : cols >= 31 ? '   / 命令   @ 文件' : ''}
+    </Text> : <Status compact={!details && process.env.HARNESS_VERBOSE !== '1'} mode={props.mode()} model={model} tokens={tokens} cache={cache} bytes={bytes} budget={currentBudget} cols={cols}
       hint={current || commandHint ? '' : hint}/>}
   </>;
 }

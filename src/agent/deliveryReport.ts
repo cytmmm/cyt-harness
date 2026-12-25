@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { contract, assessment, review } from './contract.js';
+import { reproduction, scenarioLines } from './reproduction.js';
 import { criteria } from './intent.js';
 import { examples } from './boundaries.js';
 
@@ -25,6 +26,7 @@ const scriptReceipt = z.object({
 const supplement = examples.extend({ path:z.string(), argv:z.array(z.string()), passed:z.boolean(), current:z.boolean(),
   lines:z.array(z.int().positive()), issue:z.string() });
 export const report = z.object({
+  reproduction: reproduction.optional(),
   supplements:z.array(supplement).optional(),
   scripts: z.array(scriptReceipt).optional(),
   checkHistory: z.array(attempt).optional(),
@@ -70,6 +72,7 @@ export function formatReport(r: Report) {
       r.contract.acceptance.map(item => '待验收 · ' + item.expect)),
     ...(r.review?.omissions.map(item => '遗漏 · ' + item) ?? [])] : [];
   return [r.stage + ' · ' + r.goal, ...details, ...(!r.evidence ? ['旧记录未保存检查与改动位置的关联'] : []), ...r.plan, '文件 · ' + (r.files.join('、') || '未记录写入'),
+    ...(r.reproduction ? ['修复验收 · ' + r.reproduction.status, ...scenarioLines(r.reproduction)] : []),
     ...attempts(r), ...r.checks, ...r.gaps.map(item => '待验证 · ' + item), ...r.impact, ...r.missing.map(reason => '待核对 · ' + reason),
     '调整策略 ' + r.recoveries + ' 次'].join('\n');
 }

@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 export const sourceFile = (path: string) => /\.(?:[cm]?[jt]sx?|py|go|rs|java|c|cpp|cs|rb|php|swift|kt|vue|svelte|html|css|sh)$/i.test(path);
-export const testFile = (path: string) => /(?:^|\/)(?:tests?|__tests__|spec)(?:\/|$)|(?:^|\/)test_|[._-](?:test|spec)\./i.test(path);
+export const testFile = (path: string) => /(?:^|\/)(?:tests?|__tests__|spec)(?:\/|$)|(?:^|\/)test_|[._-](?:test|spec)\./i.test(path) || /(?:Test|Tests|IT)\.java$/.test(path);
 
 function executable(path: string, text: string) {
   if (/\.[cm]?[jt]sx?$/.test(path)) {
@@ -38,6 +38,7 @@ export function selectTest(commands: readonly (readonly string[])[], files: stri
     if (pythonRunner(argv)) return sources.some(path => path.endsWith('.py'));
     if (argv[0] === 'go') return sources.some(path => path.endsWith('.go'));
     if (argv[0] === 'cargo') return sources.some(path => path.endsWith('.rs'));
+    if (['mvn','gradle','./gradlew','./mvnw'].includes(argv[0]!)) return sources.some(path => /\.(java|kt)$/.test(path));
     if (argv[0] === 'node') return sources.some(path => /\.[cm]?[jt]sx?$/.test(path));
     return true;
   });

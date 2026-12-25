@@ -1,5 +1,6 @@
 import { ToolDiscovery } from '../tools/discovery.js';
 import { recoverTools } from './toolRecovery.js';
+import { captureBaseline } from './baseline.js';
 import { runChecks, reviewDelivery } from './verification.js';
 import { signature } from '../runLimits.js';
 import { permits, sensitivePath } from './projectFiles.js';
@@ -332,13 +333,17 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
         await interrupted(error, round);
         continue;
       }
+      if (lead) {
+        delivery.enableReplay();
+        if (delivery.reproduction) context.beforeEdit = path => captureBaseline(path, context, delivery);
+      }
       const tools = createTools(context, discovery);
       const activeTools = reads.summarize ? [] : Object.keys(tools);
       const assembled = assemblePrompt({ role, task: prompt, activeTools, todos: session.todos, promptFile });
       if (round === 1) {
         delivery.update('核对任务目标');
         if (delivery.enabled) messages.push(contextMessage('notice', '按用户要求的可观察结果验收。优先检查指定文件。可独立的只读查询同轮并发，写入后再验证。' +
-          (activeTools.includes('executeCommand') && !delivery.required.skipTests ? '修复先复现，再核对同一用例，保留原断言。优先直接修正错误表达式，避免无关分支。相关源码和测试可同轮读取，修改后只复验一次。按需求逐个核对正常、空值和边界输入。优先选语义完整的标准库操作，确认默认值、舍入、顺序和调用方兼容性。不要添加无关逻辑或为覆盖率改变实现。' : '') +
+          (activeTools.includes('executeCommand') && !delivery.required.skipTests ? '修复先找与用户输入和预期一致的失败用例。没有现成用例且允许新增时，先写独立回归测试，在修改实现前用获准命令运行。保留断言及原先通过的用例。已授权的关联测试会在编辑前采集基线，修改后自动重放。优先直接修正错误表达式，避免无关分支。相关源码和测试可同轮读取，修改后只复验一次。按需求逐个核对正常、空值和边界输入。优先选语义完整的标准库操作，确认默认值、舍入、顺序和调用方兼容性。不要添加无关逻辑或为覆盖率改变实现。' : '') +
           (activeTools.includes('todoWrite') ? '根据实际进度用 todoWrite 调整计划。' : '') +
           JSON.stringify({ plan: delivery.snapshot().plan, criteria: delivery.required })));
         if (delivery.enabled && !delivery.required.readOnly && activeTools.includes('executeCommand') && modeOf(context) === 'strict') {
@@ -565,7 +570,7 @@ async function runAgent(input: string, options: AskOptions, role: 'parent' | 'ch
       }
       // A pending report replaces the model's answer. Only enforce claims that can actually be shown.
       const pendingReport = delivery.needsEvidence && delivery.files.size > 0 && !delivery.contract &&
-        !options.parallelWorkspace && !allowed('executeCommand');
+        !options.parallelWorkspace && (!allowed('executeCommand') || delivery.required.skipTests);
       const missing = delivery.missing(pendingReport ? '' : answer);
       if (missing.length && /请(?:你|您)?(?:提供|确认|选择|指定)|需要(?:你|您)(?:提供|确认|选择)|无法继续|被阻止|blocked by/i.test(answer)) {
         checkpoint?.note('等待用户决策', answer);

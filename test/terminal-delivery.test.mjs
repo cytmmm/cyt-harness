@@ -104,6 +104,20 @@ async function terminal(t, respond, columns=80) {
   };
 }
 
+test('首屏 Tab 只填入示例，用户可以修改再发送，任务结束后不会重现示例', async t => {
+  const ui = await terminal(t, async line => '收到 ' + line);
+  await ui.expect(/Tab 填入示例/);
+  await ui.press('\t');
+  await ui.expect(/Enter 发送/);
+  assert.deepEqual(ui.calls, []);
+  await ui.press(' 说明依赖');
+  await ui.expect(/CYT Harness/);
+  await ui.press('\r');
+  await ui.expect(/收到 .*说明依赖/);
+  assert.deepEqual(ui.calls, ['只读分析这个项目，怎么启动？ 说明依赖']);
+  assert.doesNotMatch(ui.output(), /Tab 填入示例/);
+});
+
 test('默认保留工具失败提示，详细用量按需展开且不重复执行', async t => {
   const ui = await terminal(t, async (_, ctx) => {
     ctx.onEvent({type:'request',model:'protocol-test',contextBytes:10,prefix:''});

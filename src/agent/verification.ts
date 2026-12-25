@@ -24,7 +24,7 @@ export async function runChecks({ delivery, options, context, allowed, persist }
     const queued = new Set(queue.map(cmd=>JSON.stringify(cmd)));
     for (const argv of queue) {
       if (!options.commands?.some(c => JSON.stringify(c) === JSON.stringify(argv))) continue;
-      delivery.update('独立复验 · ' + argv.join(' '));
+      delivery.update((delivery.reproduction?.has(argv) ? '重放原场景 · ' : '独立复验 · ') + argv.join(' '));
       try {
         await dispatchTool('executeCommand', { command: argv[0], args: argv.slice(1) }, context);
         delivery.succeeded('executeCommand', { command: argv[0], args: argv.slice(1) });
@@ -38,7 +38,8 @@ export async function runChecks({ delivery, options, context, allowed, persist }
         if (!(error instanceof CheckFailure)) throw error;
         checkpoint?.note('失败原因', error.message);
         delivery.recovery('executeCommand', argv, error.message);
-        const advice = failureAdvice(error);
+        const replay = delivery.reproduction?.summary(false, false, false);
+        const advice = (replay?.regressions ? '出现新增回归失败 ' + replay.regressions + ' 项，保留原功能并修正实现。' : '') + failureAdvice(error);
         checkpoint?.note('调整策略', advice);
         context.notify?.(advice);
         persist();

@@ -35,6 +35,8 @@ export function checkKind(argv: readonly string[]): Check | undefined {
     if (program === 'npm' && args[0] !== 'run' && task !== 'test') return;
     if (task === 'test' || task === 'build' || task === 'lint' || task === 'typecheck') return task;
   }
+  if (['mvn', 'gradle', './gradlew', './mvnw'].includes(program ?? '') &&
+      args.length === 1 && args[0] === 'test') return 'test';
   if (program === 'tsc' && args.length === 1 && args[0] === '--noEmit') return 'typecheck';
   if (args.some(x => x.startsWith('-') && !['-q','-v'].includes(x))) return;
   if (program === 'cargo' && args[0] === 'test') return 'test';

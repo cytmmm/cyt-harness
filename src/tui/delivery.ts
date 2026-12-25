@@ -12,6 +12,13 @@ export function completed(r: Report) {
 export function evidenceSummary(r: Report) {
   const evidence = r.evidence ?? [];
   const labels = [];
+  if (r.reproduction) {
+    const { scenarios, resolved, regressions } = r.reproduction;
+    const count = scenarios.filter(s => s.before.status === 'assertion').length;
+    if (count) labels.push('原场景通过 ' + resolved + '/' + count);
+    if (count && !scenarios.some(s => s.before.passed.length)) labels.push('无原先通过的回归对照');
+    if (regressions) labels.push('新增回归失败 ' + regressions);
+  }
   const tests = evidence.filter(row => checkKind(row.argv) === 'test');
   const other = evidence.filter(row => checkKind(row.argv) !== 'test');
   for (const [name, rows] of [['测试命令', tests], ['其他检查', other]] as const) {
@@ -42,9 +49,10 @@ export function evidenceSummary(r: Report) {
 
 export function phase(r: Report) {
   if (r.state === '失败' || r.state === '中断' || r.state === '等待确认') return r.state;
-  if (r.state === '待验证') return '待验证';
+  if (r.state === '待验证') return r.reproduction?.status ?? '待验证';
   if (r.state === '完成') {
     if (!completed(r)) return '待验证';
+    if (r.reproduction) return r.reproduction.status;
     return r.outcome === 'written' ? '已回读文件，未运行验证命令' : '已验收';
   }
   return r.stage === '检查通过' ? '检查命令通过，正在核对结果' : r.stage;

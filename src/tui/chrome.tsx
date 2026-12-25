@@ -1,25 +1,11 @@
 import { enabledPlugins } from '../plugins/registry.js';
 import { cacheLabel } from '../usage.js';
-import { homedir } from 'node:os';
 import { useState, useEffect } from 'react';
 import { Box, Text } from 'ink';
 import stringWidth from 'string-width';
 import { clean, gold, lilac, mint, muted } from './display.js';
 
-export function Welcome({ cols, path, model, mode, issue, startup, canCalculate = true }: {
-  cols: number; rows: number; path: string; model: string; mode: string; issue?: string; startup?: string; canCalculate?: boolean;
-}) {
-  const home = homedir();
-  const location = clean(path.startsWith(home + '/') ? '~' + path.slice(home.length) : path);
-  return <Box flexDirection="column" paddingX={1}>
-    <Text wrap="truncate-middle"><Text color={mint} bold>CYT</Text>  {location}</Text>
-    <Text wrap="truncate-end" color={mode === 'private' ? gold : lilac}>{clean(mode)} · {clean(model)}</Text>
-    {issue && <Text color={gold}>{clean(issue)}</Text>}
-    {startup && <Text color={gold}>{clean(startup)}</Text>}
-    <Text color={muted}>{issue ? (canCalculate ? '本地试用  /calc 1 + 2' : '输入 /help 查看帮助') :
-      cols < 50 ? '试试「项目怎么启动？」' : '试试「只读分析这个项目，怎么启动？」'}</Text>
-  </Box>;
-}
+export { Welcome } from './welcome.js';
 
 export type Tool = { name: string; detail: string; start: number };
 const names: Record<string, string> = {

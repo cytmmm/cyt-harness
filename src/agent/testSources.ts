@@ -5,7 +5,7 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import type { ToolContext } from '../tools/buildTool.js';
 import { workspacePath } from '../tools/workspace.js';
-import { permits, sensitivePath } from './projectFiles.js';
+import { entries, permits, sensitivePath } from './projectFiles.js';
 import { pythonRunner } from './checks.js';
 import { testFile } from './evidence.js';
 
@@ -30,6 +30,34 @@ export function testSources(ctx: ToolContext, argv: readonly string[]) {
     files.push({ path, content: bytes.toString('utf8') });
   }
   return files;
+}
+
+// Automatic discovery pins test inputs without citing discovered files as
+// explicitly requested tests in the independent review.
+export function suiteSources(ctx: ToolContext, argv: readonly string[], selected: TestSource[]) {
+  const python = pythonRunner(argv);
+  const explicit = argv[0] === 'node' ? argv.slice(argv.indexOf('--test') + 1)
+    : python?.args.filter(a => !a.startsWith('-')) ?? [];
+  if (explicit.length && explicit.length === selected.length) return selected;
+  if (!permits(ctx, 'listDirectory', { path: '.' })) return [];
+  const pattern = python ? /(?:^|\/)(?:test[^/]*|[^/]*_test)\.py$|(?:^|\/)conftest\.py$/
+    : argv[0] === 'go' ? /_test\.go$/ : /(?:Test|Tests|IT)\.java$|\.[cm]?[jt]sx?$/;
+  const files: TestSource[] = [];
+  let incomplete = false;
+  function collect(dir: string) {
+    for (const entry of entries(ctx, dir)) {
+      const path = posix.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (permits(ctx, 'listDirectory', { path })) collect(path);
+        else incomplete = true;
+      } else if (pattern.test(path) && (python || testFile(path))) {
+        if (!permits(ctx, 'readFile', { path })) { incomplete = true; continue; }
+        files.push({ path, content: readFileSync(workspacePath(path, ctx.workspace), 'utf8') });
+      }
+    }
+  }
+  collect('.');
+  return incomplete ? [] : files;
 }
 
 export function sameTests(root: string, sources: TestSource[]) {
